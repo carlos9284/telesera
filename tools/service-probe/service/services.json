@@ -10,6 +10,11 @@
           "name": "probe",
           "description": "Read-only compatibility checks for the packaged app",
           "public": false
+        },
+        {
+          "name": "ping",
+          "description": "Non-sensitive fixed diagnostic response only",
+          "public": true
         }
       ]
     }

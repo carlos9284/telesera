@@ -8,6 +8,31 @@ var service = new Service('it.ennio.telesera.probe.service');
 var root = '/media/developer/telesera-test';
 var engine = root + '/candidato-bd80094/telesera-engine';
 var config = root + '/private/config.json';
+var bundledEngine = require('path').join(__dirname, 'telesera-engine');
+var crypto = require('crypto');
+
+function storageTest() {
+  var dir, file, result = {};
+  try {
+    dir = '/media/internal/.telesera-probe-' + crypto.randomBytes(12).toString('hex');
+    fs.mkdirSync(dir, 448); // 0700, isolated disposable directory
+    file = dir + '/test';
+    fs.writeFileSync(file, 'probe', {mode:384, flag:'wx'});
+    result.writeRead = fs.readFileSync(file, 'utf8') === 'probe' ? 'OK' : 'MISMATCH';
+    result.dirMode = (fs.statSync(dir).mode & 511).toString(8);
+    result.fileMode = (fs.statSync(file).mode & 511).toString(8);
+  } catch (e) { result.writeRead = e.code || 'ERROR'; }
+  finally {
+    if (file) { try { fs.unlinkSync(file); } catch (_) {} }
+    if (dir) { try { fs.rmdirSync(dir); result.cleanup = 'OK'; } catch (e) { result.cleanup = e.code || 'ERROR'; } }
+  }
+  return result;
+}
+
+// Public diagnostic contains no credentials, paths, or privileged operations.
+service.register('ping', function(message) {
+  message.respond({returnValue:true, version:'0.1.2', reply:'pong'});
+});
 
 function readable(path) {
   try { var fd = fs.openSync(path, 'r'); fs.closeSync(fd); return 'OK'; }
@@ -22,6 +47,10 @@ function access(path, mode) {
 service.register('probe', function (message) {
   var report = {
     returnValue: true,
+    version: '0.1.2',
+    packagedEngineReadable: readable(bundledEngine),
+    packagedEngineExecutable: access(bundledEngine, 1),
+    disposableStorageTest: storageTest(),
     node: process.version,
     uid: typeof process.getuid === 'function' ? process.getuid() : null,
     gid: typeof process.getgid === 'function' ? process.getgid() : null,
@@ -47,7 +76,7 @@ service.register('probe', function (message) {
     childFinished = true; clearTimeout(childTimer); report.engineLaunch = value; complete();
   }
   try {
-    child = spawn(engine, ['--help'], {stdio:'ignore'});
+    child = spawn(bundledEngine, ['--help'], {stdio:'ignore'});
     child.on('error', function (e) { childDone(e.code || 'ERROR'); });
     child.on('exit', function (code, signal) { childDone(code === 1 ? 'OK: expected usage exit 1' : 'exit=' + code + ' signal=' + signal); });
     childTimer = setTimeout(function () { try { child.kill(); } catch (_) {} childDone('TIMEOUT'); }, 2000);

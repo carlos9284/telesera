@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   package:
     runs-on: ubuntu-24.04
@@ -17,6 +18,18 @@ jobs:
         run: |
           node --check tools/service-probe/app/probe.js
           node --check tools/service-probe/service/service.js
+      - name: Download previously validated ARMv7 engine
+        uses: actions/download-artifact@v4
+        with:
+          name: telesera-webos3-armv7-candidate
+          run-id: '50513554542'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist/validated-armv7
+      - name: Bundle validated engine without credentials or UI
+        run: |
+          tar -xzf dist/validated-armv7/telesera-webos3-armv7-candidate.tar.gz -C tools/service-probe/service telesera-engine
+          chmod 755 tools/service-probe/service/telesera-engine
+          file tools/service-probe/service/telesera-engine
       - name: Package separate diagnostic app and service
         run: |
           cp webos/icon.png tools/service-probe/app/icon.png
