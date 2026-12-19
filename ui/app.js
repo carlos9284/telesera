@@ -10,6 +10,7 @@
   var toastTimer, chatRequest = 0, lastChatsPayload = null;
   var liveStates = Object.create(null), liveScanning = false, liveChecked = false, liveScanError = false, chatsLoading = false;
   var livePlayback = null, playerControlsAt = 0;
+  var searchEditing = false;
   var miniTheme = { bg_color: '#172238', text_color: '#e7edf8', hint_color: '#a0aec5', link_color: '#aac8ff', button_color: '#6389db', button_text_color: '#ffffff', secondary_bg_color: '#1b2941' };
   function normalize(value) { return String(value || '').normalize('NFKC'); }
   function el(tag, className, text) { var node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
@@ -107,6 +108,25 @@
     try { var result = await api('/auth/' + key, payload); $('login-input').value = ''; if (result.step === 'ready') await connect(); else { state.authStep = result.step; renderLogin(); } }
     catch (error) { $('login-error').textContent = error.message; show($('login-error'), true); }
     finally { $('login-next').disabled = false; }
+  }
+  // On webOS, merely focusing an editable input can open the virtual keyboard.
+  // Keep the text field out of spatial navigation until the user activates Search.
+  function beginSearch() {
+    if (searchEditing) return;
+    searchEditing = true;
+    show($('search'), true);
+    show($('search-button'), false);
+    setFocus($('search'));
+  }
+  function finishSearch(restore) {
+    if (!searchEditing) return;
+    searchEditing = false;
+    var input = $('search'), button = $('search-button');
+    button.textContent = input.value || t('Search chats');
+    show(button, true);
+    if (document.activeElement === input) input.blur();
+    show(input, false);
+    if (restore) setFocus(button);
   }
   function renderChats() {
     var container = $('chat-list'), focus = rememberFocus(container), scroll = container.scrollTop, query = normalize($('search').value).toLocaleLowerCase(locale);
@@ -465,6 +485,7 @@
     else if (!$('about').hidden) { show($('about'), false); setFocus($('about-button')); }
     else if (!$('miniapp').hidden) { if (state.miniBack) miniEvent('back_button_pressed'); else closeMiniapp(); }
     else if (!$('player').hidden) closeVideo();
+    else if (searchEditing) finishSearch(true);
     else if (document.activeElement.matches('input,textarea')) document.activeElement.blur();
     else if ($('app').classList.contains('chat-open')) { $('app').classList.remove('chat-open'); setFocus($('chat-list').querySelector('.selected') || $('chat-list').querySelector('button') || $(state.tab === 'live' ? 'live-tab' : state.tab === 'archive' ? 'archive-tab' : 'inbox-tab')); }
     else { saveResume(); window.close(); }
@@ -473,7 +494,12 @@
     if (!$('screensaver').hidden) { show($('screensaver'), false); state.lastActivity = Date.now(); event.preventDefault(); event.stopImmediatePropagation(); return; }
     state.lastActivity = Date.now(); var key = event.key, editing = event.target.matches('input:not([type="range"]),textarea,[contenteditable="true"]');
     if (key === 'Escape' || key === 'BrowserBack' || event.keyCode === 461) { event.preventDefault(); back(); return; }
-    if (editing) { if (key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); event.target.blur(); setFocus(event.target.id === 'login-input' ? $('login-next') : event.target.id === 'message-input' ? $('send-button') : $('chat-list').querySelector('button')); } return; }
+    if (event.target.id === 'search-button' && (key === 'Enter' || event.keyCode === 13)) {
+      event.preventDefault();
+      if (!event.repeat) beginSearch();
+      return;
+    }
+    if (editing) { if ((key === 'Enter' || event.keyCode === 13) && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (event.target.id === 'search') { finishSearch(true); return; } event.target.blur(); setFocus(event.target.id === 'login-input' ? $('login-next') : event.target.id === 'message-input' ? $('send-button') : $('chat-list').querySelector('button')); } return; }
     if (!$('player').hidden) {
       var controlsWereHidden = $('player-controls').hidden;
       showPlayerControls(true);
@@ -496,7 +522,7 @@
   $('sticker-button').onclick = openStickers; $('stickers-close').onclick = function () { closeStickers(); }; $('stickers-back').onclick = function () { stickers.request++; stickers.pack = null; renderStickers(); setFocus($('stickers-sets')); };
   ['recent', 'favorites', 'sets'].forEach(function (tab) { $('stickers-' + tab).onclick = function () { stickers.request++; stickers.tab = tab; stickers.pack = null; renderStickers(); }; });
   $('live-check').onclick = function () { if ($('live-check').dataset.playable === '1') openLive(); else checkLive(); };
-  $('retry-connection').onclick = connect; $('login-next').onclick = login; $('login-back').onclick = function () { state.authStep = 'phone'; renderLogin(); }; $('search').addEventListener('input', renderChats); $('live-tab').onclick = function () { selectTab('live'); }; $('inbox-tab').onclick = function () { selectTab('chats'); }; $('archive-tab').onclick = function () { selectTab('archive'); }; $('send-button').onclick = send; $('retry-chat').onclick = function () { loadMessages(); }; $('chat-back').onclick = function () { $('app').classList.remove('chat-open'); setFocus($('chat-list').querySelector('.selected')); }; $('bot-app').onclick = function () { if (state.chat && state.chat.username) resolveMiniapp('https://t.me/' + encodeURIComponent(state.chat.username) + '?startapp'); };
+  $('retry-connection').onclick = connect; $('login-next').onclick = login; $('login-back').onclick = function () { state.authStep = 'phone'; renderLogin(); }; $('search-button').onclick = beginSearch; $('search').addEventListener('blur', function () { finishSearch(false); }); $('search').addEventListener('input', renderChats); $('live-tab').onclick = function () { selectTab('live'); }; $('inbox-tab').onclick = function () { selectTab('chats'); }; $('archive-tab').onclick = function () { selectTab('archive'); }; $('send-button').onclick = send; $('retry-chat').onclick = function () { loadMessages(); }; $('chat-back').onclick = function () { $('app').classList.remove('chat-open'); setFocus($('chat-list').querySelector('.selected')); }; $('bot-app').onclick = function () { if (state.chat && state.chat.username) resolveMiniapp('https://t.me/' + encodeURIComponent(state.chat.username) + '?startapp'); };
   $('about-button').onclick = function () { show($('about'), true); setFocus($('about-close')); }; $('about-close').onclick = function () { show($('about'), false); setFocus($('about-button')); };
   $('close-player').onclick = closeVideo; $('toggle-play').onclick = togglePlay; $('seek-back').onclick = function () { seek(-15); }; $('seek-forward').onclick = function () { seek(15); }; $('retry-video').onclick = function () { if (livePlayback) { livePlayback.paused = false; livePlayback.retries = 0; startLivePlayback(); return; } show($('player-error'), false); $('video').load(); var promise = $('video').play(); if (promise) promise.catch(updatePlay); }; $('video-progress').addEventListener('input', function () { if (!livePlayback && Number.isFinite($('video').duration)) { $('video').currentTime = Number(this.value) / 1000 * $('video').duration; saveResume(); } });
   $('video').addEventListener('loadedmetadata', function () { var resume = 0; try { resume = Number(localStorage.getItem('telesera-resume-' + state.videoKey)) || 0; } catch (_) {} if (!livePlayback && resume > 0 && Number.isFinite(this.duration) && resume < this.duration - 5) this.currentTime = resume; $('video-duration').textContent = duration(this.duration); });

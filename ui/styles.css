@@ -1347,3 +1347,19 @@ input::placeholder,textarea::placeholder {
 .player[data-controls-hidden="true"] { cursor:none; outline:none; }
 .player:focus { outline:none; }
 .player[data-live="true"] #toggle-play { margin-left:0; }
+
+/* Navigate to a non-editable search button before opening the TV keyboard. */
+.search-wrap .search-button {
+  flex:1;
+  min-width:0;
+  height:100%;
+  padding:0;
+  text-align:left;
+  font-size:16px;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  border-radius:8px;
+  background:transparent;
+}
+.search-wrap .search-button:hover { background:transparent; }

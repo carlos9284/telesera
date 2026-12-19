@@ -17,6 +17,7 @@ jobs:
       - run: cargo test --manifest-path engine/Cargo.toml --locked live_hls::tests
       - run: node --check ui/app.js && node --check ui/i18n.js && node --check webos/launch.js && python3 -m py_compile scripts/install.py scripts/third-party.py
       - run: node tools/webos3/test-player-controls.js
+      - run: node tools/webos3/test-search-focus.js
       - run: cargo build --manifest-path engine/Cargo.toml --release --locked --target aarch64-unknown-linux-musl
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc

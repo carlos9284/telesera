@@ -1,0 +1,28 @@
+name: Build webOS 3 UI only
+on:
+  push:
+    branches: [feature/live-list-webos3]
+    paths: ['ui/**', 'webos/**', 'tools/webos3/**', '.github/workflows/webos3-ui.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate compatible UI
+        run: |
+          npm install --no-save --prefix tools/webos3 typescript@5.9.3
+          node tools/webos3/prepare-ui.js
+          node --check dist/webos3/ui/app.js
+          node --check dist/webos3/ui/i18n.js
+          node --check dist/webos3/ui/compat-webos3.js
+          node tools/webos3/test-player-controls.js
+          node tools/webos3/test-search-focus.js
+      - name: Package UI without engine
+        run: tar -czf dist/telesera-webos3-ui.tar.gz -C dist/webos3 ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telesera-webos3-ui
+          path: dist/telesera-webos3-ui.tar.gz
