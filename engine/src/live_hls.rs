@@ -267,7 +267,7 @@ async fn fetch_piece(
 }
 
 pub async fn segment(
-    State(app): State<Shared>,
+    State(_app): State<Shared>,
     Path((id, time)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     let timestamp: i64 = time.parse().map_err(|_| bad("invalid HLS timestamp"))?;
