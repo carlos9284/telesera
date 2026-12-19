@@ -1,0 +1,52 @@
+name: Package tested Telesera webOS 3 stable installer
+on:
+  push:
+    branches: [maintenance/webos3-stable-installer]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: telesera-webos3-armv7-candidate
+          run-id: '50513554542'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist/original
+      - uses: actions/download-artifact@v4
+        with:
+          name: telesera-webos3-ui
+          run-id: '50516499192'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist/corrected
+      - name: Assemble exact TV-tested engine and UI
+        run: |
+          mkdir -p dist/base dist/stable dist/installer
+          tar -xzf dist/original/telesera-webos3-armv7-candidate.tar.gz -C dist/base
+          tar -xzf dist/corrected/telesera-webos3-ui.tar.gz -C dist/stable
+          cp dist/base/telesera-engine dist/stable/
+          chmod 755 dist/stable/telesera-engine
+          python3 tools/webos3/check-elf.py dist/stable/telesera-engine
+          grep -q 'search-button' dist/stable/ui/index.html
+          grep -q 'checkPlayerControls' dist/stable/ui/app.js
+          node --check dist/stable/ui/app.js
+          (cd dist/stable && sha256sum telesera-engine ui/index.html ui/app.js ui/styles.css > SHA256SUMS)
+          tar -czf dist/installer/telesera-webos3-stable.tar.gz -C dist/stable telesera-engine ui SHA256SUMS
+      - name: Package original compatible wrapper without secrets
+        run: |
+          printf '%s\n' 'window.TeleseraTarget="http://127.0.0.1:3190/";' > dist/base/webos/bootstrap.js
+          rm -f dist/base/webos/bootstrap.example.js
+          node --check dist/base/webos/launch.js
+          npx --yes --package=@webos-tools/cli@3.0.2 ares-package dist/base/webos -o dist/installer
+          test -f dist/installer/it.ennio.telesera_1.1.3_all.ipk
+          sh -n tools/stable-webos3/prepare-tv.sh
+          sh -n tools/stable-webos3/finish-tv.sh
+          cp tools/stable-webos3/prepare-tv.sh tools/stable-webos3/finish-tv.sh tools/stable-webos3/README.md dist/installer/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telesera-webos3-stable-installer
+          path: dist/installer/

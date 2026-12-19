@@ -1,0 +1,6 @@
+# Stable webOS 3 ARMv7 fresh-install bundle
+This combines the **exact** engine bd80094 and UI e26bd2e previously confirmed on the first TV. No autonomous service or new engine changes.
+Requires a rooted ARMv7 LG, working Homebrew Channel/SSH, Node.js, and a fresh Telesera installation. The public IPK has no account credentials or local token. The prepare script creates a fresh token and configuration on the new TV; finish provisions its installed local launcher and the existing-style Homebrew hook. The wrapper must be provisioned again if its IPK is reinstalled.
+Place all files in /media/developer/telesera-test/ on the new TV. Provide api-credentials.json containing only api_id and api_hash. Keep it private; never include session.json, auth keys, or the first TV's local token. Run sh prepare-tv.sh. Install it.ennio.telesera_1.1.3_all.ipk with the normal developer install service, wait for the installed state, then run sh finish-tv.sh. Open the app and sign in directly on this TV.
+Homebrew Channel remains required for the engine startup hook; if it fails to run at boot on the second TV, open Homebrew Channel before Telesera. No firmware changes, no system partition writes, no automatic root procedure.
+The combined installer is new; its runtime still requires a physical test on the second TV.
