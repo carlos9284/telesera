@@ -105,6 +105,9 @@ async fn main() -> anyhow::Result<()> {
         config.api_id > 0 && config.api_hash.len() == 32 && config.token.len() >= 32,
         "Invalid API credentials or local token"
     );
+    // Reserve the port before reading or writing an account session.
+    let listener =
+        tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, config.port)).await?;
     std::fs::create_dir_all(&config.data_dir)?;
     std::fs::set_permissions(&config.data_dir, std::fs::Permissions::from_mode(0o700))?;
     let import = config
@@ -200,7 +203,6 @@ async fn main() -> anyhow::Result<()> {
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), security))
         .with_state(state);
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     println!(
         "Telesera engine {} ready on loopback:{}",
         env!("CARGO_PKG_VERSION"),

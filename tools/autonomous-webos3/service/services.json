@@ -1,0 +1,22 @@
+{
+  "id": "it.ennio.telesera.autonomous.service",
+  "description": "Autonomous local Telesera engine",
+  "services": [
+    {
+      "name": "it.ennio.telesera.autonomous.service",
+      "description": "Fixed local engine lifecycle",
+      "commands": [
+        {
+          "name": "ping",
+          "description": "Non-sensitive diagnostic",
+          "public": true
+        },
+        {
+          "name": "start",
+          "description": "Start local engine for verified app only",
+          "public": false
+        }
+      ]
+    }
+  ]
+}

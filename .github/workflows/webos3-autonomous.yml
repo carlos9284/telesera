@@ -1,0 +1,48 @@
+name: Build autonomous Telesera webOS 3 ARMv7
+on:
+  push:
+    branches: [feature/autonomous-webos3]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: armv7-unknown-linux-musleabihf
+      - name: Validate service and launcher
+        run: |
+          node --check tools/autonomous-webos3/service/service.js
+          node --check tools/autonomous-webos3/service/identity.js
+          node --check tools/autonomous-webos3/app/launch.js
+          node tools/autonomous-webos3/test-identity.js
+          sh -n tools/autonomous-webos3/configure-on-tv.sh
+      - name: Install cross
+        run: cargo install cross --locked --version 0.2.5
+      - name: Build ARMv7 engine
+        run: cross build --manifest-path engine/Cargo.toml --release --locked --target armv7-unknown-linux-musleabihf
+      - name: Generate compatible UI
+        run: |
+          npm install --no-save --prefix tools/webos3 typescript@5.9.3
+          node tools/webos3/prepare-ui.js
+          node --check dist/webos3/ui/app.js
+          node tools/webos3/test-player-controls.js
+          node tools/webos3/test-search-focus.js
+      - name: Package autonomous IPK
+        run: |
+          python3 tools/webos3/check-elf.py engine/target/armv7-unknown-linux-musleabihf/release/telesera-engine
+          cp engine/target/armv7-unknown-linux-musleabihf/release/telesera-engine tools/autonomous-webos3/service/
+          chmod 755 tools/autonomous-webos3/service/telesera-engine
+          cp -R dist/webos3/ui tools/autonomous-webos3/service/ui
+          cp webos/icon.png tools/autonomous-webos3/app/icon.png
+          cp dist/webos3/webos/i18n.js tools/autonomous-webos3/app/i18n.js
+          mkdir -p dist/autonomous
+          npx --yes --package=@webos-tools/cli@3.0.2 ares-package tools/autonomous-webos3/app tools/autonomous-webos3/service -o dist/autonomous
+          cp tools/autonomous-webos3/configure-on-tv.sh tools/autonomous-webos3/README.md dist/autonomous/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telesera-webos3-autonomous
+          path: dist/autonomous/
