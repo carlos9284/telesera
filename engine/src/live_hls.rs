@@ -54,7 +54,8 @@ fn build_lock() -> &'static tokio::sync::Mutex<()> {
     BUILD_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 static JOINED: OnceLock<tokio::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-static PREFETCHING: OnceLock<tokio::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+static PREFETCHING: OnceLock<tokio::sync::Mutex<std::collections::HashSet<String>>> =
+    OnceLock::new();
 fn prefetching() -> &'static tokio::sync::Mutex<std::collections::HashSet<String>> {
     PREFETCHING.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashSet::new()))
 }
