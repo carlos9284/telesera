@@ -4,7 +4,14 @@
   "services": [
     {
       "name": "it.ennio.telesera.probe.service",
-      "description": "Fixed diagnostics only"
+      "description": "Fixed diagnostics only",
+      "commands": [
+        {
+          "name": "probe",
+          "description": "Read-only compatibility checks for the packaged app",
+          "public": false
+        }
+      ]
     }
   ]
 }
