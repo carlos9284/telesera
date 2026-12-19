@@ -15,6 +15,7 @@ jobs:
       - run: cargo fmt --manifest-path engine/Cargo.toml --check
       - run: cargo clippy --manifest-path engine/Cargo.toml --locked -- -D warnings
       - run: cargo test --manifest-path engine/Cargo.toml --locked live_hls::tests
+      - run: cargo test --manifest-path engine/Cargo.toml --locked lifecycle::tests
       - run: node --check ui/app.js && node --check ui/i18n.js && node --check webos/launch.js && python3 -m py_compile scripts/install.py scripts/third-party.py
       - run: node tools/webos3/test-player-controls.js
       - run: node tools/webos3/test-search-focus.js

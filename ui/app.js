@@ -11,6 +11,19 @@
   var liveStates = Object.create(null), liveScanning = false, liveChecked = false, liveScanError = false, chatsLoading = false;
   var livePlayback = null, playerControlsAt = 0;
   var searchEditing = false;
+  var autonomous = new URLSearchParams(location.search).get('autonomous') === '1', closingApp = false;
+  function heartbeatEngine() {
+    if (autonomous && !closingApp) api('/lifecycle/heartbeat', {}).catch(function () {});
+  }
+  function exitApp() {
+    if (!autonomous) { window.close(); return; }
+    if (closingApp) return;
+    closingApp = true;
+    var closed = false;
+    function close() { if (!closed) { closed = true; window.close(); } }
+    setTimeout(close, 1500);
+    api('/lifecycle/stop', {}).then(close, close);
+  }
   var miniTheme = { bg_color: '#172238', text_color: '#e7edf8', hint_color: '#a0aec5', link_color: '#aac8ff', button_color: '#6389db', button_text_color: '#ffffff', secondary_bg_color: '#1b2941' };
   function normalize(value) { return String(value || '').normalize('NFKC'); }
   function el(tag, className, text) { var node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
@@ -488,7 +501,7 @@
     else if (searchEditing) finishSearch(true);
     else if (document.activeElement.matches('input,textarea')) document.activeElement.blur();
     else if ($('app').classList.contains('chat-open')) { $('app').classList.remove('chat-open'); setFocus($('chat-list').querySelector('.selected') || $('chat-list').querySelector('button') || $(state.tab === 'live' ? 'live-tab' : state.tab === 'archive' ? 'archive-tab' : 'inbox-tab')); }
-    else { saveResume(); window.close(); }
+    else { saveResume(); exitApp(); }
   }
   document.addEventListener('keydown', function (event) {
     if (!$('screensaver').hidden) { show($('screensaver'), false); state.lastActivity = Date.now(); event.preventDefault(); event.stopImmediatePropagation(); return; }
@@ -532,4 +545,5 @@
   window.addEventListener('beforeunload', saveResume); document.addEventListener('visibilitychange', function () { if (!document.hidden) { state.lastActivity = Date.now(); if (!$('app').hidden) { loadChats(); loadMessages(); } else if (!$('connection').hidden) connect(); } });
   window.addEventListener('online', function () { if (!$('connection').hidden) connect(); else if (!$('app').hidden) { loadChats(); loadMessages(); } });
   setInterval(function () { if (!$('app').hidden && !document.hidden && $('player').hidden && $('miniapp').hidden) loadMessages(); }, 5000); setInterval(function () { if (!$('app').hidden && !document.hidden) loadChats(); }, 30000); setInterval(updateClock, 1000); setInterval(checkLivePlayback, 1000); setInterval(checkPlayerControls, 250); setInterval(function () { if ($('screensaver').hidden) return; var saver = $('saver-clock'); saver.style.left = (20 + Math.random() * Math.max(0, innerWidth - saver.offsetWidth - 40)) + 'px'; saver.style.top = (20 + Math.random() * Math.max(0, innerHeight - saver.offsetHeight - 40)) + 'px'; }, 30000); updateClock(); connect();
+  if (autonomous) { heartbeatEngine(); setInterval(heartbeatEngine, 15000); }
 }());

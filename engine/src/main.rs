@@ -1,4 +1,5 @@
 mod hls_ts;
+mod lifecycle;
 mod live;
 mod live_hls;
 mod live_join;
@@ -41,6 +42,8 @@ struct Config {
     #[serde(default = "default_port")]
     port: u16,
     import_session: Option<Import>,
+    #[serde(default)]
+    lease_timeout_secs: Option<u64>,
 }
 fn default_port() -> u16 {
     3190
@@ -60,6 +63,7 @@ struct App {
     pool: grammers_client::sender::SenderPoolFatHandle,
     session: Arc<session::FileSession>,
     config: Config,
+    lease: Option<Arc<lifecycle::Lease>>,
     auth: Mutex<Auth>,
     peers: RwLock<HashMap<String, Peer>>,
     downloads: Arc<Semaphore>,
@@ -120,11 +124,21 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { while updates.recv().await.is_some() {} });
     let port = config.port;
     let ui = config.ui_dir.clone();
+    let lease = match config.lease_timeout_secs {
+        Some(seconds) => {
+            anyhow::ensure!((30..=300).contains(&seconds), "Invalid lease timeout");
+            Some(Arc::new(lifecycle::Lease::new(
+                std::time::Duration::from_secs(seconds),
+            )))
+        }
+        None => None,
+    };
     let state = Arc::new(App {
         client,
         pool: pool.handle.clone(),
         session,
         config,
+        lease: lease.clone(),
         auth: Mutex::new(Auth::default()),
         peers: RwLock::new(HashMap::new()),
         downloads: Arc::new(Semaphore::new(4)),
@@ -134,6 +148,8 @@ async fn main() -> anyhow::Result<()> {
     });
     let api = Router::new()
         .route("/api/status", get(status))
+        .route("/api/lifecycle/heartbeat", post(heartbeat))
+        .route("/api/lifecycle/stop", post(stop_engine))
         .route("/api/auth/phone", post(phone))
         .route("/api/auth/code", post(code))
         .route("/api/auth/password", post(password))
@@ -190,11 +206,38 @@ async fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION"),
         port
     );
-    axum::serve(listener, api)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    if let Some(lease) = lease {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = axum::serve(listener, api).with_graceful_shutdown(async {
+            let _ = shutdown_rx.await;
+        });
+        let mut server = Box::pin(std::future::IntoFuture::into_future(server));
+        tokio::select! {
+            result = &mut server => result?,
+            _ = lease.wait() => {
+                let _ = shutdown_tx.send(());
+                if let Ok(result) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), &mut server).await
+                {
+                    result?;
+                }
+            }
+            _ = tokio::signal::ctrl_c() => {
+                let _ = shutdown_tx.send(());
+                if let Ok(result) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), &mut server).await
+                {
+                    result?;
+                }
+            }
+        }
+    } else {
+        axum::serve(listener, api)
+            .with_graceful_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
+    }
     Ok(())
 }
 async fn security(State(app): State<Shared>, req: Request, next: Next) -> Response {
@@ -278,6 +321,22 @@ async fn security(State(app): State<Shared>, req: Request, next: Next) -> Respon
         );
     }
     response
+}
+async fn heartbeat(State(app): State<Shared>) -> ApiResult<Json<Value>> {
+    let lease = app
+        .lease
+        .as_ref()
+        .ok_or_else(|| missing("Lifecycle disabled"))?;
+    lease.touch();
+    Ok(Json(json!({"ok":true})))
+}
+async fn stop_engine(State(app): State<Shared>) -> ApiResult<Json<Value>> {
+    let lease = app
+        .lease
+        .as_ref()
+        .ok_or_else(|| missing("Lifecycle disabled"))?;
+    lease.stop();
+    Ok(Json(json!({"ok":true})))
 }
 async fn status(State(app): State<Shared>) -> ApiResult<Json<Value>> {
     let authorized = app.client.is_authorized().await?;
