@@ -15,6 +15,11 @@
           "name": "ping",
           "description": "Non-sensitive fixed diagnostic response only",
           "public": true
+        },
+        {
+          "name": "smoke",
+          "description": "Bounded local HTTP test using disposable configuration only",
+          "public": false
         }
       ]
     }

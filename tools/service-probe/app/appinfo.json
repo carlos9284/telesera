@@ -1,6 +1,6 @@
 {
   "id": "it.ennio.telesera.probe",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "vendor": "Telesera webOS 3 test",
   "type": "web",
   "main": "index.html",

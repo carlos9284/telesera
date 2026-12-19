@@ -16,18 +16,18 @@
       bridge.onservicecallback = function (raw) {
         try { finish(JSON.parse(raw)); } catch (_) { finish(String(raw)); }
       };
-      timer = setTimeout(function () { finish({error:'Sin respuesta'}); }, 10000);
+      timer = setTimeout(function () { finish({error:'Sin respuesta'}); }, 16000);
       bridge.call(service + method, '{}');
     } catch (e) { finish({error:String(e)}); }
   }
   function run() {
     if (button.disabled) return;
     button.disabled = true;
-    result.textContent = 'Comprobando ping publico y probe privado...';
+    result.textContent = 'Comprobando arranque completo del motor...';
     call('ping', function(ping) {
-      result.textContent = 'PING: ' + JSON.stringify(ping) + '\nPROBE: comprobando...';
-      call('probe', function(probe) {
-        result.textContent = 'PING: ' + JSON.stringify(ping) + '\nPROBE: ' + JSON.stringify(probe, null, 2);
+      result.textContent = 'PING: ' + JSON.stringify(ping) + '\nMOTOR: comprobando...';
+      call('smoke', function(probe) {
+        result.textContent = 'PING: ' + JSON.stringify(ping) + '\nMOTOR: ' + JSON.stringify(probe, null, 2);
         button.disabled = false;
         button.focus();
       });

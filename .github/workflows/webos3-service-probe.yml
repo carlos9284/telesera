@@ -18,6 +18,7 @@ jobs:
         run: |
           node --check tools/service-probe/app/probe.js
           node --check tools/service-probe/service/service.js
+          node --check tools/service-probe/service/smoke.js
       - name: Download previously validated ARMv7 engine
         uses: actions/download-artifact@v4
         with:
@@ -25,9 +26,19 @@ jobs:
           run-id: '50513554542'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist/validated-armv7
-      - name: Bundle validated engine without credentials or UI
+      - name: Download validated interface
+        uses: actions/download-artifact@v4
+        with:
+          name: telesera-webos3-ui
+          run-id: '50516499192'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist/validated-ui
+      - name: Bundle validated engine and UI without credentials
         run: |
           tar -xzf dist/validated-armv7/telesera-webos3-armv7-candidate.tar.gz -C tools/service-probe/service telesera-engine
+          tar -xzf dist/validated-ui/telesera-webos3-ui.tar.gz -C tools/service-probe/service ui
+          test -f tools/service-probe/service/ui/index.html
+          grep -q 'search-button' tools/service-probe/service/ui/index.html
           chmod 755 tools/service-probe/service/telesera-engine
           file tools/service-probe/service/telesera-engine
       - name: Package separate diagnostic app and service

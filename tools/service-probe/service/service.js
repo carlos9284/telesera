@@ -31,7 +31,7 @@ function storageTest() {
 
 // Public diagnostic contains no credentials, paths, or privileged operations.
 service.register('ping', function(message) {
-  message.respond({returnValue:true, version:'0.1.2', reply:'pong'});
+  message.respond({returnValue:true, version:'0.1.3', reply:'pong'});
 });
 
 function readable(path) {
@@ -47,7 +47,7 @@ function access(path, mode) {
 service.register('probe', function (message) {
   var report = {
     returnValue: true,
-    version: '0.1.2',
+    version: '0.1.3',
     packagedEngineReadable: readable(bundledEngine),
     packagedEngineExecutable: access(bundledEngine, 1),
     disposableStorageTest: storageTest(),
@@ -95,3 +95,5 @@ service.register('probe', function (message) {
   try { server.listen(0, '127.0.0.1', function () { netDone('OK'); }); }
   catch (e) { netDone(e.code || 'ERROR'); }
 });
+
+require('./smoke')(service, bundledEngine);
