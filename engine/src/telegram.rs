@@ -42,8 +42,11 @@ async fn chat_json(
         Peer::Channel(_) => "channel",
         _ => "group",
     };
+    // Use the dialog's existing Telegram flag to avoid querying every channel.
+    // The UI confirms flagged calls via the read-only livestream status endpoint.
+    let call_active = matches!(p, Peer::Channel(channel) if channel.raw.call_active);
     Ok(
-        json!({"id":p.id().bot_api_dialog_id_unchecked().to_string(),"title":p.name().unwrap_or("Telegram"),"kind":kind,"archived":archived,"unread":unread,"photo":p.photo(false).await?.is_some(),"last_text":last_text,"username":p.username()}),
+        json!({"id":p.id().bot_api_dialog_id_unchecked().to_string(),"title":p.name().unwrap_or("Telegram"),"kind":kind,"archived":archived,"unread":unread,"photo":p.photo(false).await?.is_some(),"last_text":last_text,"username":p.username(),"call_active":call_active}),
     )
 }
 

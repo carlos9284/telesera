@@ -3,6 +3,11 @@
   // English phrases are the canonical keys; add a dictionary to support another language.
   var dictionaries = {
   "it": {
+    "Live": "Diretta",
+    "Live now": "In diretta",
+    "Checking live streams...": "Verifica delle dirette...",
+    "Could not check all live streams.": "Impossibile verificare tutte le dirette.",
+    "No compatible live streams.": "Nessuna diretta compatibile.",
     "Retry": "Riprova",
     "Chats": "Chat",
     "Search chats": "Cerca una chat",
@@ -111,6 +116,11 @@
     "Sign in again to continue.": "Accedi di nuovo per continuare."
   },
   "es": {
+    "Live": "En directo",
+    "Live now": "En directo",
+    "Checking live streams...": "Comprobando directos...",
+    "Could not check all live streams.": "No se han podido comprobar todos los directos.",
+    "No compatible live streams.": "No hay directos compatibles.",
     "Retry": "Reintentar",
     "Chats": "Chats",
     "Search chats": "Buscar chats",
@@ -219,6 +229,11 @@
     "Sign in again to continue.": "Vuelve a iniciar sesión para continuar."
   },
   "fr": {
+    "Live": "En direct",
+    "Live now": "En direct",
+    "Checking live streams...": "Recherche des directs...",
+    "Could not check all live streams.": "Impossible de verifier tous les directs.",
+    "No compatible live streams.": "Aucun direct compatible.",
     "Retry": "Réessayer",
     "Chats": "Discussions",
     "Search chats": "Rechercher une discussion",
@@ -327,6 +342,11 @@
     "Sign in again to continue.": "Reconnectez-vous pour continuer."
   },
   "de": {
+    "Live": "Live",
+    "Live now": "Live",
+    "Checking live streams...": "Livestreams werden geprueft...",
+    "Could not check all live streams.": "Nicht alle Livestreams konnten geprueft werden.",
+    "No compatible live streams.": "Keine kompatiblen Livestreams.",
     "Retry": "Erneut versuchen",
     "Chats": "Chats",
     "Search chats": "Chats durchsuchen",

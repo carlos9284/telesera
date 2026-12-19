@@ -6,8 +6,9 @@
   var token = new URLSearchParams(location.hash.slice(1)).get('token');
   if (token) { sessionStorage.setItem('telesera-token', token); history.replaceState(null, '', location.pathname + location.search); }
   token = token || sessionStorage.getItem('telesera-token') || '';
-  var state = { chats: [], chat: null, archived: false, messages: [], hasMore: false, authStep: 'phone', loading: false, videoKey: '', returnFocus: null, miniOrigin: '', miniBack: false, lastActivity: Date.now(), lastProgress: 0, lastTime: 0 };
+  var state = { chats: [], chat: null, tab: 'live', messages: [], hasMore: false, authStep: 'phone', loading: false, videoKey: '', returnFocus: null, miniOrigin: '', miniBack: false, lastActivity: Date.now(), lastProgress: 0, lastTime: 0 };
   var toastTimer, chatRequest = 0, lastChatsPayload = null;
+  var liveStates = Object.create(null), liveScanning = false, liveChecked = false, liveScanError = false, chatsLoading = false;
   var miniTheme = { bg_color: '#172238', text_color: '#e7edf8', hint_color: '#a0aec5', link_color: '#aac8ff', button_color: '#6389db', button_text_color: '#ffffff', secondary_bg_color: '#1b2941' };
   function normalize(value) { return String(value || '').normalize('NFKC'); }
   function el(tag, className, text) { var node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
@@ -84,7 +85,7 @@
     try {
       if (!token) throw new Error(t("Open Telesera from the TV app to connect to your account."));
       var status = await api('/status');
-      if (status.authorized) { show($('connection'), false); show($('login'), false); show($('app'), true); $('account-name').textContent = normalize(status.user && status.user.name || t("Your account")); $('account-avatar').textContent = initials($('account-name').textContent); await loadChats(); setFocus($('chat-list').querySelector('button') || $('inbox-tab')); }
+      if (status.authorized) { show($('connection'), false); show($('login'), false); show($('app'), true); $('account-name').textContent = normalize(status.user && status.user.name || t("Your account")); $('account-avatar').textContent = initials($('account-name').textContent); await loadChats(); setFocus($('chat-list').querySelector('button') || $('live-tab')); }
       else { show($('connection'), false); show($('login'), true); renderLogin(); }
     } catch (error) {
       $('connection-message').textContent = error.message; show($('retry-connection'), true);
@@ -109,16 +110,68 @@
   function renderChats() {
     var container = $('chat-list'), focus = rememberFocus(container), scroll = container.scrollTop, query = normalize($('search').value).toLocaleLowerCase(locale);
     container.textContent = ''; $('archive-count').textContent = state.chats.filter(function (chat) { return chat.archived; }).length || '';
-    var chats = state.chats.filter(function (chat) { return Boolean(chat.archived) === state.archived && normalize(chat.title).toLocaleLowerCase(locale).includes(query); });
+    var chats = state.chats.filter(function (chat) {
+      var eligible = state.tab === 'live' ? chat.kind === 'channel' && chat.call_active && liveStates[chat.id] === true : Boolean(chat.archived) === (state.tab === 'archive');
+      return eligible && normalize(chat.title).toLocaleLowerCase(locale).includes(query);
+    });
     chats.forEach(function (chat) {
       var row = el('button', 'chat-row' + (state.chat && state.chat.id === chat.id ? ' selected' : '')); row.dataset.focusKey = 'chat-' + chat.id; row.setAttribute('aria-label', normalize(chat.title) + (chat.unread ? ", " + t("{count} unread messages", { count: chat.unread }) : '')); row.setAttribute('aria-current', state.chat && state.chat.id === chat.id ? 'true' : 'false'); row.appendChild(avatar(chat));
-      var content = el('span', 'chat-row-content'); content.appendChild(el('span', 'chat-row-title', normalize(chat.title))); content.appendChild(el('span', 'chat-preview', normalize(chat.last_text || ({ bot: t("Bot"), channel: t("Channel"), group: t("Group"), saved: t("Saved Messages") }[chat.kind] || t("Open conversation"))))); row.appendChild(content); if (chat.unread) row.appendChild(el('span', 'unread', chat.unread > 99 ? '99+' : chat.unread)); row.addEventListener('click', function () { openChat(chat); }); container.appendChild(row);
+      var content = el('span', 'chat-row-content'); content.appendChild(el('span', 'chat-row-title', normalize(chat.title))); content.appendChild(el('span', 'chat-preview', state.tab === 'live' ? '\u25cf ' + t('Live now') : normalize(chat.last_text || ({ bot: t("Bot"), channel: t("Channel"), group: t("Group"), saved: t("Saved Messages") }[chat.kind] || t("Open conversation"))))); row.appendChild(content); if (chat.unread) row.appendChild(el('span', 'unread', chat.unread > 99 ? '99+' : chat.unread)); row.addEventListener('click', function () { if (state.tab === 'live') openLive(chat); else openChat(chat); }); container.appendChild(row);
     });
-    if (!chats.length) container.appendChild(el('p', 'list-empty', query ? t("No chats found.") : state.archived ? t("No archived chats.") : t("Your chats will appear here.")));
+    if (!chats.length) container.appendChild(el('p', 'list-empty', state.tab === 'live' && (!liveChecked || liveScanning) ? t('Checking live streams...') : state.tab === 'live' && liveScanError ? t('Could not check all live streams.') : query ? t("No chats found.") : state.tab === 'live' ? t('No compatible live streams.') : state.tab === 'archive' ? t("No archived chats.") : t("Your chats will appear here.")));
     container.scrollTop = scroll; restoreFocus(container, focus);
   }
-  async function loadChats() { try { var result = await api('/chats'), payload = JSON.stringify(result.chats); if (payload !== lastChatsPayload) { state.chats = result.chats; lastChatsPayload = payload; renderChats(); } retryAvatars(); } catch (error) { if (!state.chats.length) { lastChatsPayload = null; $('chat-list').textContent = ''; $('chat-list').appendChild(el('p', 'list-empty', error.message)); var retry = el('button', 'pill load-older', t("Retry")); retry.onclick = loadChats; $('chat-list').appendChild(retry); } else toast(error.message); } }
-  function selectArchive(archived) { state.archived = archived; $('inbox-tab').classList.toggle('selected', !archived); $('archive-tab').classList.toggle('selected', archived); $('inbox-tab').setAttribute('aria-pressed', String(!archived)); $('archive-tab').setAttribute('aria-pressed', String(archived)); renderChats(); }
+  async function refreshLive() {
+    if (liveScanning || state.tab !== 'live' || !$('player').hidden || !$('miniapp').hidden || document.hidden) return;
+    liveScanning = true;
+    if (!liveChecked) renderChats();
+    var candidates = state.chats.filter(function (chat) { return chat.kind === 'channel' && chat.call_active; });
+    var found = Object.create(null), failed = false, completed = true;
+    try {
+      // Only flagged dialogs, one check at a time; no joining or downloading.
+      for (var i = 0; i < candidates.length; i++) {
+        if (state.tab !== 'live' || !$('player').hidden || !$('miniapp').hidden || document.hidden) { completed = false; break; }
+        var chat = candidates[i];
+        try {
+          var data = await api(chatPath(chat) + '/live');
+          if (data.status === 'live' && data.rtmp_stream && data.has_stream_dc) found[chat.id] = true;
+        } catch (_) { failed = true; break; }
+      }
+      if (completed) {
+        liveStates = found;
+        liveChecked = true;
+        liveScanError = failed;
+      }
+    } finally {
+      liveScanning = false;
+      if (state.tab === 'live' && $('player').hidden) renderChats();
+    }
+  }
+  async function loadChats() {
+    if (chatsLoading) return;
+    chatsLoading = true;
+    try {
+      var result = await api('/chats'), payload = JSON.stringify(result.chats);
+      if (payload !== lastChatsPayload) { state.chats = result.chats; lastChatsPayload = payload; renderChats(); }
+      retryAvatars();
+    } catch (error) {
+      if (!state.chats.length) {
+        lastChatsPayload = null; $('chat-list').textContent = ''; $('chat-list').appendChild(el('p', 'list-empty', error.message)); var retry = el('button', 'pill load-older', t("Retry")); retry.onclick = loadChats; $('chat-list').appendChild(retry);
+      } else toast(error.message);
+      return;
+    } finally { chatsLoading = false; }
+    await refreshLive();
+  }
+  function selectTab(tab) {
+    state.tab = tab;
+    $('app').classList.remove('chat-open');
+    [['live-tab', 'live'], ['inbox-tab', 'chats'], ['archive-tab', 'archive']].forEach(function (item) {
+      $(item[0]).classList.toggle('selected', item[1] === tab);
+      $(item[0]).setAttribute('aria-pressed', String(item[1] === tab));
+    });
+    renderChats();
+    if (tab === 'live') loadChats();
+  }
   async function openChat(chat) {
     closeStickers(false); state.chat = chat; state.messages = []; state.hasMore = false; chatRequest++; state.loading = false;
     $('app').classList.add('chat-open'); show($('welcome'), false); show($('conversation-head'), true); show($('message-list'), true); show($('composer'), true); show($('chat-error'), false); $('message-list').textContent = ''; $('message-list').appendChild(el('p', 'list-empty', t("Loading…"))); $('chat-title').textContent = normalize(chat.title); $('chat-kind').textContent = { bot: t("Bot"), user: t("Conversation"), group: t("Group"), channel: t("Channel"), saved: t("Saved Messages") }[chat.kind] || t("Conversation"); $('chat-avatar').textContent = ''; $('chat-avatar').appendChild(avatar(chat)); show($('bot-app'), chat.kind === 'bot' && Boolean(chat.username)); show($('live-check'), chat.kind === 'channel'); $('live-check').dataset.playable = ''; $('live-check').textContent = 'Comprobar directo'; $('message-input').value = ''; renderChats(); await loadMessages(false, true);
@@ -281,16 +334,17 @@
   }
   async function resolveMiniapp(url) { try { var result = await api('/miniapp', { url: url }); openMiniapp(result.url); } catch (error) { toast(error.message); } }
   function saveResume() { if (state.videoKey && Number.isFinite($('video').currentTime)) { try { localStorage.setItem('telesera-resume-' + state.videoKey, String($('video').ended ? 0 : $('video').currentTime)); } catch (_) {} } }
-  function openLive() {
-    if (!state.chat || state.chat.kind !== 'channel') return;
+  function openLive(chat) {
+    chat = chat || state.chat;
+    if (!chat || chat.kind !== 'channel') return;
     state.returnFocus = document.activeElement;
     state.videoKey = '';
     state.lastProgress = 0;
     state.lastTime = 0;
     show($('player'), true);
     show($('player-error'), false);
-    $('player-title').textContent = 'EN DIRECTO · ' + normalize(state.chat.title);
-    $('video').src = resource(chatPath(state.chat) + '/live/hls/index.m3u8');
+    $('player-title').textContent = t('Live now').toUpperCase() + ' \u00b7 ' + normalize(chat.title);
+    $('video').src = resource(chatPath(chat) + '/live/hls/index.m3u8');
     $('video').load();
     setFocus($('toggle-play'));
     var playback = $('video').play();
@@ -299,7 +353,7 @@
   function openVideo(message, chat) {
     state.returnFocus = document.activeElement; state.videoKey = chat.id + '-' + message.id; state.lastProgress = 0; state.lastTime = 0; show($('player'), true); show($('player-error'), false); $('player-title').textContent = message.media.name || t("Video"); $('video').src = resource(mediaPath(chat, message) + '/media'); $('video').load(); setFocus($('toggle-play')); var promise = $('video').play(); if (promise) promise.catch(function () { updatePlay(); });
   }
-  function closeVideo() { saveResume(); $('video').pause(); $('video').removeAttribute('src'); $('video').load(); show($('player'), false); state.videoKey = ''; setFocus(state.returnFocus); }
+  function closeVideo() { saveResume(); $('video').pause(); $('video').removeAttribute('src'); $('video').load(); show($('player'), false); state.videoKey = ''; setFocus(state.returnFocus && document.documentElement.contains(state.returnFocus) ? state.returnFocus : $('chat-list').querySelector('button') || $('live-tab')); if (state.tab === 'live') loadChats(); }
   function updatePlay() { var paused = $('video').paused; $('toggle-play').textContent = paused ? '▶' : 'Ⅱ'; $('toggle-play').setAttribute('aria-label', paused ? t("Play") : t("Pause")); }
   function togglePlay() { if ($('video').paused) { var promise = $('video').play(); if (promise) promise.catch(function () { toast(t("Playback is unavailable. Please retry.")); }); } else $('video').pause(); }
   function seek(seconds) { var video = $('video'); if (Number.isFinite(video.duration)) { video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + seconds)); saveResume(); } }
@@ -345,7 +399,8 @@
     else if (!$('miniapp').hidden) { if (state.miniBack) miniEvent('back_button_pressed'); else closeMiniapp(); }
     else if (!$('player').hidden) closeVideo();
     else if (document.activeElement.matches('input,textarea')) document.activeElement.blur();
-    else { $('app').classList.remove('chat-open'); setFocus($('chat-list').querySelector('.selected') || $('chat-list').querySelector('button') || $('inbox-tab')); }
+    else if ($('app').classList.contains('chat-open')) { $('app').classList.remove('chat-open'); setFocus($('chat-list').querySelector('.selected') || $('chat-list').querySelector('button') || $(state.tab === 'live' ? 'live-tab' : state.tab === 'archive' ? 'archive-tab' : 'inbox-tab')); }
+    else { saveResume(); window.close(); }
   }
   document.addEventListener('keydown', function (event) {
     if (!$('screensaver').hidden) { show($('screensaver'), false); state.lastActivity = Date.now(); event.preventDefault(); event.stopImmediatePropagation(); return; }
@@ -361,7 +416,7 @@
   $('sticker-button').onclick = openStickers; $('stickers-close').onclick = function () { closeStickers(); }; $('stickers-back').onclick = function () { stickers.request++; stickers.pack = null; renderStickers(); setFocus($('stickers-sets')); };
   ['recent', 'favorites', 'sets'].forEach(function (tab) { $('stickers-' + tab).onclick = function () { stickers.request++; stickers.tab = tab; stickers.pack = null; renderStickers(); }; });
   $('live-check').onclick = function () { if ($('live-check').dataset.playable === '1') openLive(); else checkLive(); };
-  $('retry-connection').onclick = connect; $('login-next').onclick = login; $('login-back').onclick = function () { state.authStep = 'phone'; renderLogin(); }; $('search').addEventListener('input', renderChats); $('inbox-tab').onclick = function () { selectArchive(false); }; $('archive-tab').onclick = function () { selectArchive(true); }; $('send-button').onclick = send; $('retry-chat').onclick = function () { loadMessages(); }; $('chat-back').onclick = function () { $('app').classList.remove('chat-open'); setFocus($('chat-list').querySelector('.selected')); }; $('bot-app').onclick = function () { if (state.chat && state.chat.username) resolveMiniapp('https://t.me/' + encodeURIComponent(state.chat.username) + '?startapp'); };
+  $('retry-connection').onclick = connect; $('login-next').onclick = login; $('login-back').onclick = function () { state.authStep = 'phone'; renderLogin(); }; $('search').addEventListener('input', renderChats); $('live-tab').onclick = function () { selectTab('live'); }; $('inbox-tab').onclick = function () { selectTab('chats'); }; $('archive-tab').onclick = function () { selectTab('archive'); }; $('send-button').onclick = send; $('retry-chat').onclick = function () { loadMessages(); }; $('chat-back').onclick = function () { $('app').classList.remove('chat-open'); setFocus($('chat-list').querySelector('.selected')); }; $('bot-app').onclick = function () { if (state.chat && state.chat.username) resolveMiniapp('https://t.me/' + encodeURIComponent(state.chat.username) + '?startapp'); };
   $('about-button').onclick = function () { show($('about'), true); setFocus($('about-close')); }; $('about-close').onclick = function () { show($('about'), false); setFocus($('about-button')); };
   $('close-player').onclick = closeVideo; $('toggle-play').onclick = togglePlay; $('seek-back').onclick = function () { seek(-15); }; $('seek-forward').onclick = function () { seek(15); }; $('retry-video').onclick = function () { show($('player-error'), false); $('video').load(); var promise = $('video').play(); if (promise) promise.catch(updatePlay); }; $('video-progress').addEventListener('input', function () { if (Number.isFinite($('video').duration)) { $('video').currentTime = Number(this.value) / 1000 * $('video').duration; saveResume(); } });
   $('video').addEventListener('loadedmetadata', function () { var resume = 0; try { resume = Number(localStorage.getItem('telesera-resume-' + state.videoKey)) || 0; } catch (_) {} if (resume > 0 && Number.isFinite(this.duration) && resume < this.duration - 5) this.currentTime = resume; $('video-duration').textContent = duration(this.duration); });
