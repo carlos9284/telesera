@@ -18,6 +18,7 @@ struct Cache {
     order: std::collections::VecDeque<(String, i64)>,
     size: usize,
     continuation: HashMap<String, (i64, crate::hls_ts::Continuity)>,
+    published: HashMap<String, (i64, i64)>,
 }
 impl Cache {
     fn new() -> Self {
@@ -26,10 +27,19 @@ impl Cache {
             order: std::collections::VecDeque::new(),
             size: 0,
             continuation: HashMap::new(),
+            published: HashMap::new(),
         }
     }
     fn get(&self, id: &str, time: i64) -> Option<Vec<u8>> {
         self.pieces.get(&(id.to_owned(), time)).cloned()
+    }
+    fn contains(&self, id: &str, time: i64) -> bool {
+        self.pieces.contains_key(&(id.to_owned(), time))
+    }
+    fn has_window(&self, id: &str, first: i64, last: i64) -> bool {
+        (first..=last)
+            .step_by(SEGMENT_MS as usize)
+            .all(|ts| self.contains(id, ts))
     }
     fn put(&mut self, id: String, time: i64, bytes: Vec<u8>) {
         let key = (id, time);
@@ -54,11 +64,6 @@ fn build_lock() -> &'static tokio::sync::Mutex<()> {
     BUILD_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 static JOINED: OnceLock<tokio::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-static PREFETCHING: OnceLock<tokio::sync::Mutex<std::collections::HashSet<String>>> =
-    OnceLock::new();
-fn prefetching() -> &'static tokio::sync::Mutex<std::collections::HashSet<String>> {
-    PREFETCHING.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashSet::new()))
-}
 fn joined() -> &'static tokio::sync::Mutex<std::collections::HashSet<String>> {
     JOINED.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashSet::new()))
 }
@@ -117,13 +122,17 @@ async fn source(app: &Shared, id: &str) -> ApiResult<(tl::enums::InputGroupCall,
 }
 
 pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
+    // A single producer builds in chronological order. Segment HTTP requests
+    // are cache-only and never wait for Telegram RPCs or the producer lock.
+    let started = std::time::Instant::now();
+    let _build_guard = build_lock().lock().await;
     let (call, dc) = source(&app, &id).await?;
     ensure_join(&app, &id, call.clone()).await?;
     let stream = app
         .pool
         .invoke_in_dc(
             dc,
-            &tl::functions::phone::GetGroupCallStreamChannels { call },
+            &tl::functions::phone::GetGroupCallStreamChannels { call: call.clone() },
         )
         .await?;
     let tl::enums::phone::GroupCallStreamChannels::Channels(stream) = stream;
@@ -142,9 +151,54 @@ pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiR
         return Err(bad("live buffer not ready"));
     }
     let oldest = newest - (WINDOW as i64 - 1) * SEGMENT_MS;
+    let next = cache()
+        .lock()
+        .await
+        .continuation
+        .get(&id)
+        .map(|(next, _)| *next);
+    // Bridge a short gap if the player refreshed late but Telegram still
+    // retains the intervening fragments. Never regenerate older segments.
+    let first = match next {
+        Some(next) if next < oldest && next >= selected - 24_000 => next,
+        _ => oldest,
+    };
+    for ts in (first..=newest).step_by(SEGMENT_MS as usize) {
+        if cache().lock().await.contains(&id, ts) || next.is_some_and(|next| ts < next) {
+            continue;
+        }
+        // Reuse the call and data center found once for this playlist.
+        if let Err(error) = build_segment(&app, &id, call.clone(), dc, ts).await {
+            eprintln!(
+                "HLS build failed chat={} time_ms={} error={}",
+                id, ts, error.1
+            );
+            break;
+        }
+    }
+    // Never advertise an unavailable segment. If a refresh failed, retain
+    // the previous complete playlist while its fragments are still cached.
+    let (oldest, newest) = {
+        let mut guard = cache().lock().await;
+        if guard.has_window(&id, oldest, newest) {
+            guard.published.insert(id.clone(), (oldest, newest));
+            (oldest, newest)
+        } else {
+            guard
+                .published
+                .get(&id)
+                .copied()
+                .filter(|&(first, last)| guard.has_window(&id, first, last))
+                .ok_or_else(|| bad("live buffer not ready"))?
+        }
+    };
     eprintln!(
-        "HLS playlist chat={} latest={} oldest={} newest={} window={}",
-        id, selected, oldest, newest, WINDOW
+        "HLS ready playlist chat={} latest={} oldest={} newest={} prepare_ms={}",
+        id,
+        selected,
+        oldest,
+        newest,
+        started.elapsed().as_millis()
     );
     let token = &app.config.token;
     let mut body = format!(
@@ -153,36 +207,6 @@ pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiR
     );
     for ts in (oldest..=newest).step_by(SEGMENT_MS as usize) {
         body.push_str(&format!("#EXTINF:3.000,\nsegment/{ts}?token={token}\n"));
-    }
-    // Only one background prefetch pass per channel at once. Previous
-    // versions queued a new task at every refresh and eventually tried to
-    // download Telegram fragments that had expired while waiting for the lock.
-    if prefetching().lock().await.insert(id.clone()) {
-        let prefetch_app = app.clone();
-        let prefetch_id = id.clone();
-        tokio::spawn(async move {
-            // Cache all five advertised segments (15 seconds) for LG players
-            // that fall 30+ seconds behind before asking for an old fragment.
-            for ts in (oldest..=newest).step_by(SEGMENT_MS as usize) {
-                if cache().lock().await.get(&prefetch_id, ts).is_some() {
-                    continue;
-                }
-                // Avoid a request that is already too old when the worker
-                // reaches it; Telegram retains only a short live window.
-                if ts < selected - 27_000 {
-                    continue;
-                }
-                let result = segment(
-                    State(prefetch_app.clone()),
-                    Path((prefetch_id.clone(), ts.to_string())),
-                )
-                .await;
-                if result.is_err() {
-                    eprintln!("HLS prefetch failed chat={} time_ms={}", prefetch_id, ts);
-                }
-            }
-            prefetching().lock().await.remove(&prefetch_id);
-        });
     }
     Ok((
         [
@@ -250,47 +274,31 @@ pub async fn segment(
     if timestamp <= 0 || timestamp % SEGMENT_MS != 0 {
         return Err(bad("invalid segment timestamp"));
     }
-    // Serialize just the on-demand HLS builder: browsers may fetch segments
-    // concurrently but the TS continuity counters must follow request order.
-    let _build_guard = build_lock().lock().await;
-    // Explicitly bounded memory and no persistent cache.
-    if let Some(data) = cache().lock().await.get(&id, timestamp) {
-        eprintln!("HLS cache hit chat={} time_ms={}", id, timestamp);
+    let data = cache().lock().await.get(&id, timestamp);
+    if let Some(data) = data {
+        eprintln!("HLS served chat={} time_ms={}", id, timestamp);
         return Ok(([(header::CONTENT_TYPE, "video/mp2t")], data).into_response());
     }
-    let (call, dc) = source(&app, &id).await?;
-    let stream = app
-        .pool
-        .invoke_in_dc(
-            dc,
-            &tl::functions::phone::GetGroupCallStreamChannels { call: call.clone() },
-        )
-        .await?;
-    let tl::enums::phone::GroupCallStreamChannels::Channels(stream) = stream;
-    let latest = stream
-        .channels
-        .iter()
-        .find_map(|channel| {
-            let tl::enums::GroupCallStreamChannel::Channel(ch) = channel;
-            (ch.channel == 1).then_some(ch.last_timestamp_ms)
-        })
-        .ok_or_else(|| bad("stream channel unavailable"))?;
-    if timestamp + SEGMENT_MS > latest || timestamp < latest - 30_000 {
-        eprintln!(
-            "HLS rejected chat={} segment={} latest={} (outside live window)",
-            id, timestamp, latest
-        );
-        return Err(bad("segment is outside the live window"));
-    }
+    eprintln!("HLS cache miss chat={} time_ms={}", id, timestamp);
+    Err(missing("HLS segment not in the ready buffer"))
+}
+
+async fn build_segment(
+    app: &Shared,
+    id: &str,
+    call: tl::enums::InputGroupCall,
+    dc: i32,
+    timestamp: i64,
+) -> ApiResult<()> {
     // Telegram exposes independent one-second MP4 fragments. Fetch all three
     // concurrently to stay ahead of the LG player's three-second deadline.
     let started = std::time::Instant::now();
-    let (a, b, c) = match fetch_three(&app, call.clone(), dc, timestamp).await {
+    let (a, b, c) = match fetch_three(app, call.clone(), dc, timestamp).await {
         Ok(parts) => parts,
         Err(error) if error.1.contains("GROUPCALL_JOIN_MISSING") => {
-            joined().lock().await.remove(&id);
-            ensure_join(&app, &id, call.clone()).await?;
-            fetch_three(&app, call, dc, timestamp).await?
+            joined().lock().await.remove(id);
+            ensure_join(app, id, call.clone()).await?;
+            fetch_three(app, call, dc, timestamp).await?
         }
         Err(error) => return Err(error),
     };
@@ -299,7 +307,7 @@ pub async fn segment(
         .lock()
         .await
         .continuation
-        .get(&id)
+        .get(id)
         .and_then(|(next, state)| (*next == timestamp).then(|| state.clone()))
         .unwrap_or_else(crate::hls_ts::Continuity::new);
     let mut data = Vec::new();
@@ -309,7 +317,7 @@ pub async fn segment(
         data.extend_from_slice(&piece);
     }
     eprintln!(
-        "HLS segment chat={} time_ms={} download_ms={} total_ms={} ts_bytes={}",
+        "HLS built chat={} time_ms={} download_ms={} total_ms={} ts_bytes={}",
         id,
         timestamp,
         downloaded_ms,
@@ -319,7 +327,7 @@ pub async fn segment(
     let mut guard = cache().lock().await;
     guard
         .continuation
-        .insert(id.clone(), (timestamp + SEGMENT_MS, continuity));
-    guard.put(id, timestamp, data.clone());
-    Ok(([(header::CONTENT_TYPE, "video/mp2t")], data).into_response())
+        .insert(id.to_owned(), (timestamp + SEGMENT_MS, continuity));
+    guard.put(id.to_owned(), timestamp, data);
+    Ok(())
 }
