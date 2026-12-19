@@ -1342,3 +1342,8 @@ input::placeholder,textarea::placeholder {
 .message-sticker img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
 .composer textarea { min-width:0; }
 @media(max-width:700px) { .sticker-overlay { padding:12px; } .sticker-panel { padding:16px; max-height:80vh; } .sticker-grid { gap:4px; } .sticker-choice { height:80px; } .sticker-panel h2 { font-size:20px; } .composer { gap:8px; } }
+
+/* Hide the pointer and focus outline during unobstructed playback. */
+.player[data-controls-hidden="true"] { cursor:none; outline:none; }
+.player:focus { outline:none; }
+.player[data-live="true"] #toggle-play { margin-left:0; }
