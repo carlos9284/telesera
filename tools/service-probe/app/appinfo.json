@@ -1,0 +1,13 @@
+{
+  "id": "it.ennio.telesera.probe",
+  "version": "0.1.0",
+  "vendor": "Telesera webOS 3 test",
+  "type": "web",
+  "main": "index.html",
+  "title": "Telesera Probe",
+  "icon": "icon.png",
+  "bgColor": "#0b1421",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "requiredPermissions": []
+}

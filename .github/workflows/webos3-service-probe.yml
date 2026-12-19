@@ -1,0 +1,28 @@
+name: Build webOS 3 service probe
+on:
+  push:
+    branches: [experiment/webos3-service-probe]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Validate probe JavaScript
+        run: |
+          node --check tools/service-probe/app/probe.js
+          node --check tools/service-probe/service/service.js
+      - name: Package separate diagnostic app and service
+        run: |
+          cp webos/icon.png tools/service-probe/app/icon.png
+          mkdir -p dist/service-probe
+          npx --yes --package=@webos-tools/cli@3.0.2 ares-package tools/service-probe/app tools/service-probe/service -o dist/service-probe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telesera-webos3-service-probe
+          path: dist/service-probe/*.ipk

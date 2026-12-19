@@ -1,0 +1,10 @@
+{
+  "id": "it.ennio.telesera.probe.service",
+  "description": "Read-only Telesera service compatibility probe",
+  "services": [
+    {
+      "name": "it.ennio.telesera.probe.service",
+      "description": "Fixed diagnostics only"
+    }
+  ]
+}

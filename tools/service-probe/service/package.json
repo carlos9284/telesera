@@ -1,0 +1,5 @@
+{
+  "name": "it.ennio.telesera.probe.service",
+  "version": "0.1.0",
+  "main": "service.js"
+}
