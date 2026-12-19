@@ -13,12 +13,30 @@ const WINDOW: usize = 5;
 const PART_MS: i64 = 1000;
 const SEGMENT_MS: i64 = 3000;
 
+// The source clock belongs to a Telegram call, not to the HLS player.
+// Keep a virtual clock across call changes and source timestamp resets.
+#[derive(Clone, Copy)]
+struct StreamClock {
+    call_id: i64,
+    latest: i64,
+    offset: i64,
+    first: i64,
+    discontinuities: u64,
+}
+impl StreamClock {
+    fn discontinuity_sequence(self, oldest: i64) -> u64 {
+        self.discontinuities
+            .saturating_sub(u64::from(self.discontinuities > 0 && oldest <= self.first))
+    }
+}
+
 struct Cache {
     pieces: HashMap<(String, i64), Vec<u8>>,
     order: std::collections::VecDeque<(String, i64)>,
     size: usize,
     continuation: HashMap<String, (i64, crate::hls_ts::Continuity)>,
     published: HashMap<String, (i64, i64)>,
+    clocks: HashMap<String, StreamClock>,
 }
 impl Cache {
     fn new() -> Self {
@@ -28,7 +46,48 @@ impl Cache {
             size: 0,
             continuation: HashMap::new(),
             published: HashMap::new(),
+            clocks: HashMap::new(),
         }
+    }
+    fn update_clock(&mut self, id: &str, call_id: i64, latest: i64, oldest: i64) -> StreamClock {
+        let clock = if let Some(mut previous) = self.clocks.get(id).copied() {
+            let next = self.continuation.get(id).map(|(next, _)| *next);
+            let reset = previous.call_id != call_id || latest < previous.latest - 6_000;
+            let gap = next.is_some_and(|next| {
+                next < oldest + previous.offset && next < latest + previous.offset - 24_000
+            });
+            if reset || gap {
+                // Preserve old cached bytes for outstanding HTTP requests, but
+                // never publish the old window again after a source restart.
+                let first = next.unwrap_or(previous.first);
+                self.published.remove(id);
+                self.continuation.remove(id);
+                eprintln!(
+                    "HLS timeline reset chat={} previous_latest={} latest={} first={} gap={}",
+                    id, previous.latest, latest, first, gap
+                );
+                StreamClock {
+                    call_id,
+                    latest,
+                    offset: first - oldest,
+                    first,
+                    discontinuities: previous.discontinuities + 1,
+                }
+            } else {
+                previous.latest = previous.latest.max(latest);
+                previous
+            }
+        } else {
+            StreamClock {
+                call_id,
+                latest,
+                offset: 0,
+                first: oldest,
+                discontinuities: 0,
+            }
+        };
+        self.clocks.insert(id.to_owned(), clock);
+        clock
     }
     fn get(&self, id: &str, time: i64) -> Option<Vec<u8>> {
         self.pieces.get(&(id.to_owned(), time)).cloned()
@@ -63,20 +122,24 @@ static BUILD_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 fn build_lock() -> &'static tokio::sync::Mutex<()> {
     BUILD_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
-static JOINED: OnceLock<tokio::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-fn joined() -> &'static tokio::sync::Mutex<std::collections::HashSet<String>> {
-    JOINED.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashSet::new()))
+static JOINED: OnceLock<tokio::sync::Mutex<HashMap<String, i64>>> = OnceLock::new();
+fn joined() -> &'static tokio::sync::Mutex<HashMap<String, i64>> {
+    JOINED.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
 }
 
-/// Only one join per channel and engine instance. A request failing with
-/// GROUPCALL_JOIN_MISSING explicitly invalidates this optimistic state.
-async fn ensure_join(app: &Shared, id: &str, call: tl::enums::InputGroupCall) -> ApiResult<()> {
+/// Join each distinct Telegram call, not just each channel.
+async fn ensure_join(
+    app: &Shared,
+    id: &str,
+    call: tl::enums::InputGroupCall,
+    call_id: i64,
+) -> ApiResult<()> {
     let mut guard = joined().lock().await;
-    if guard.contains(id) {
+    if guard.get(id) == Some(&call_id) {
         return Ok(());
     }
     crate::live_join::join_spectator(app, call).await?;
-    guard.insert(id.to_owned());
+    guard.insert(id.to_owned(), call_id);
     Ok(())
 }
 
@@ -84,7 +147,7 @@ fn cache() -> &'static tokio::sync::Mutex<Cache> {
     CACHE.get_or_init(|| tokio::sync::Mutex::new(Cache::new()))
 }
 
-async fn source(app: &Shared, id: &str) -> ApiResult<(tl::enums::InputGroupCall, i32)> {
+async fn source(app: &Shared, id: &str) -> ApiResult<(tl::enums::InputGroupCall, i32, i64)> {
     let peer = telegram::peer(app, id).await?;
     let Peer::Channel(_) = peer else {
         return Err(bad("HLS requires a channel"));
@@ -118,7 +181,7 @@ async fn source(app: &Shared, id: &str) -> ApiResult<(tl::enums::InputGroupCall,
     let dc = info
         .stream_dc_id
         .ok_or_else(|| bad("media datacenter unavailable"))?;
-    Ok((call, dc))
+    Ok((call, dc, info.id))
 }
 
 pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
@@ -126,8 +189,8 @@ pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiR
     // are cache-only and never wait for Telegram RPCs or the producer lock.
     let started = std::time::Instant::now();
     let _build_guard = build_lock().lock().await;
-    let (call, dc) = source(&app, &id).await?;
-    ensure_join(&app, &id, call.clone()).await?;
+    let (call, dc, call_id) = source(&app, &id).await?;
+    ensure_join(&app, &id, call.clone(), call_id).await?;
     let stream = app
         .pool
         .invoke_in_dc(
@@ -146,29 +209,36 @@ pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiR
         .ok_or_else(|| bad("unified channel not found"))?;
     // Advertise only complete 3-second segments that are safely behind live.
     // Keep the advertised window inside Telegram's short media retention buffer.
-    let newest = (selected - 4000).div_euclid(SEGMENT_MS) * SEGMENT_MS;
-    if newest < (WINDOW as i64 - 1) * SEGMENT_MS {
+    let source_newest = (selected - 4000).div_euclid(SEGMENT_MS) * SEGMENT_MS;
+    if source_newest < WINDOW as i64 * SEGMENT_MS {
         return Err(bad("live buffer not ready"));
     }
-    let oldest = newest - (WINDOW as i64 - 1) * SEGMENT_MS;
-    let next = cache()
-        .lock()
-        .await
-        .continuation
-        .get(&id)
-        .map(|(next, _)| *next);
+    let source_oldest = source_newest - (WINDOW as i64 - 1) * SEGMENT_MS;
+    let (clock, next) = {
+        let mut guard = cache().lock().await;
+        let clock = guard.update_clock(&id, call_id, selected, source_oldest);
+        let next = guard.continuation.get(&id).map(|(next, _)| *next);
+        (clock, next)
+    };
+    let oldest = source_oldest + clock.offset;
+    let newest = source_newest + clock.offset;
     // Bridge a short gap if the player refreshed late but Telegram still
     // retains the intervening fragments. Never regenerate older segments.
     let first = match next {
-        Some(next) if next < oldest && next >= selected - 24_000 => next,
-        _ => oldest,
+        Some(next) if next < oldest && next >= selected + clock.offset - 24_000 => next,
+        _ => oldest.max(clock.first),
     };
     for ts in (first..=newest).step_by(SEGMENT_MS as usize) {
         if cache().lock().await.contains(&id, ts) || next.is_some_and(|next| ts < next) {
             continue;
         }
         // Reuse the call and data center found once for this playlist.
-        if let Err(error) = build_segment(&app, &id, call.clone(), dc, ts).await {
+        if let Err(error) =
+            build_segment(&app, &id, call.clone(), dc, call_id, ts - clock.offset, ts).await
+        {
+            if error.1.contains("VIDEO_CHANNEL_INVALID") {
+                joined().lock().await.remove(&id);
+            }
             eprintln!(
                 "HLS build failed chat={} time_ms={} error={}",
                 id, ts, error.1
@@ -180,7 +250,13 @@ pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiR
     // the previous complete playlist while its fragments are still cached.
     let (oldest, newest) = {
         let mut guard = cache().lock().await;
-        if guard.has_window(&id, oldest, newest) {
+        if oldest >= clock.first
+            && guard.has_window(&id, oldest, newest)
+            && guard
+                .published
+                .get(&id)
+                .is_none_or(|&(previous, last)| oldest >= previous && newest >= last)
+        {
             guard.published.insert(id.clone(), (oldest, newest));
             (oldest, newest)
         } else {
@@ -188,7 +264,11 @@ pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiR
                 .published
                 .get(&id)
                 .copied()
-                .filter(|&(first, last)| guard.has_window(&id, first, last))
+                .filter(|&(first, last)| {
+                    first >= clock.first
+                        && last >= selected + clock.offset - 30_000
+                        && guard.has_window(&id, first, last)
+                })
                 .ok_or_else(|| bad("live buffer not ready"))?
         }
     };
@@ -205,7 +285,16 @@ pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiR
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:{}\n",
         oldest / SEGMENT_MS
     );
+    if clock.discontinuities > 0 {
+        body.push_str(&format!(
+            "#EXT-X-DISCONTINUITY-SEQUENCE:{}\n",
+            clock.discontinuity_sequence(oldest)
+        ));
+    }
     for ts in (oldest..=newest).step_by(SEGMENT_MS as usize) {
+        if clock.discontinuities > 0 && ts == clock.first {
+            body.push_str("#EXT-X-DISCONTINUITY\n");
+        }
         body.push_str(&format!("#EXTINF:3.000,\nsegment/{ts}?token={token}\n"));
     }
     Ok((
@@ -288,17 +377,19 @@ async fn build_segment(
     id: &str,
     call: tl::enums::InputGroupCall,
     dc: i32,
+    call_id: i64,
+    source_timestamp: i64,
     timestamp: i64,
 ) -> ApiResult<()> {
     // Telegram exposes independent one-second MP4 fragments. Fetch all three
     // concurrently to stay ahead of the LG player's three-second deadline.
     let started = std::time::Instant::now();
-    let (a, b, c) = match fetch_three(app, call.clone(), dc, timestamp).await {
+    let (a, b, c) = match fetch_three(app, call.clone(), dc, source_timestamp).await {
         Ok(parts) => parts,
         Err(error) if error.1.contains("GROUPCALL_JOIN_MISSING") => {
             joined().lock().await.remove(id);
-            ensure_join(app, id, call.clone()).await?;
-            fetch_three(app, call, dc, timestamp).await?
+            ensure_join(app, id, call.clone(), call_id).await?;
+            fetch_three(app, call, dc, source_timestamp).await?
         }
         Err(error) => return Err(error),
     };
@@ -317,9 +408,10 @@ async fn build_segment(
         data.extend_from_slice(&piece);
     }
     eprintln!(
-        "HLS built chat={} time_ms={} download_ms={} total_ms={} ts_bytes={}",
+        "HLS built chat={} time_ms={} source_ms={} download_ms={} total_ms={} ts_bytes={}",
         id,
         timestamp,
+        source_timestamp,
         downloaded_ms,
         started.elapsed().as_millis(),
         data.len()
@@ -330,4 +422,42 @@ async fn build_segment(
         .insert(id.to_owned(), (timestamp + SEGMENT_MS, continuity));
     guard.put(id.to_owned(), timestamp, data);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_preserves_sequence_and_drops_old_playlist() {
+        let mut cache = Cache::new();
+        let id = "channel";
+        cache.update_clock(id, 1, 585_000, 567_000);
+        cache
+            .continuation
+            .insert(id.to_owned(), (582_000, crate::hls_ts::Continuity::new()));
+        cache.published.insert(id.to_owned(), (567_000, 579_000));
+        cache.put(id.to_owned(), 579_000, vec![1]);
+        let clock = cache.update_clock(id, 2, 22_000, 6_000);
+        assert_eq!(clock.first, 582_000);
+        assert_eq!(6_000 + clock.offset, 582_000);
+        assert_eq!(clock.discontinuity_sequence(582_000), 0);
+        assert_eq!(clock.discontinuity_sequence(585_000), 1);
+        assert!(!cache.published.contains_key(id));
+        assert!(!cache.continuation.contains_key(id));
+        assert_eq!(cache.get(id, 579_000), Some(vec![1]));
+    }
+
+    #[test]
+    fn same_call_clock_reset_is_detected_but_small_jitter_is_not() {
+        let mut cache = Cache::new();
+        let id = "channel";
+        cache.update_clock(id, 1, 585_000, 567_000);
+        let clock = cache.update_clock(id, 1, 582_000, 564_000);
+        assert_eq!(clock.discontinuities, 0);
+        assert_eq!(clock.latest, 585_000);
+        let clock = cache.update_clock(id, 1, 22_000, 6_000);
+        assert_eq!(clock.discontinuities, 1);
+        assert_eq!(6_000 + clock.offset, 567_000);
+    }
 }

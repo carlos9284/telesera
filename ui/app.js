@@ -9,6 +9,7 @@
   var state = { chats: [], chat: null, tab: 'live', messages: [], hasMore: false, authStep: 'phone', loading: false, videoKey: '', returnFocus: null, miniOrigin: '', miniBack: false, lastActivity: Date.now(), lastProgress: 0, lastTime: 0 };
   var toastTimer, chatRequest = 0, lastChatsPayload = null;
   var liveStates = Object.create(null), liveScanning = false, liveChecked = false, liveScanError = false, chatsLoading = false;
+  var livePlayback = null;
   var miniTheme = { bg_color: '#172238', text_color: '#e7edf8', hint_color: '#a0aec5', link_color: '#aac8ff', button_color: '#6389db', button_text_color: '#ffffff', secondary_bg_color: '#1b2941' };
   function normalize(value) { return String(value || '').normalize('NFKC'); }
   function el(tag, className, text) { var node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
@@ -344,18 +345,54 @@
     show($('player'), true);
     show($('player-error'), false);
     $('player-title').textContent = t('Live now').toUpperCase() + ' \u00b7 ' + normalize(chat.title);
-    $('video').src = resource(chatPath(chat) + '/live/hls/index.m3u8');
-    $('video').load();
+    livePlayback = { chat: chat, retries: 0, paused: false, lastProgress: Date.now() };
+    startLivePlayback();
     setFocus($('toggle-play'));
-    var playback = $('video').play();
-    if (playback) playback.catch(function () { toast('El directo HLS no ha podido iniciarse.'); });
+  }
+  function startLivePlayback() {
+    var session = livePlayback;
+    if (!session) return;
+    var video = $('video');
+    session.lastProgress = Date.now();
+    state.lastProgress = session.lastProgress;
+    state.lastTime = 0;
+    show($('player-error'), false);
+    video.src = resource(chatPath(session.chat) + '/live/hls/index.m3u8') + '&retry=' + Date.now();
+    video.load();
+    var playback = video.play();
+    if (playback) playback.catch(function () {
+      if (livePlayback === session && !session.paused) session.lastProgress = Math.min(session.lastProgress, Date.now() - 13000);
+    });
+  }
+  function checkLivePlayback() {
+    var session = livePlayback;
+    if (!session || session.paused || $('player').hidden || document.hidden) return;
+    if (Date.now() - session.lastProgress < 18000) return;
+    if (session.retries >= 6) {
+      $('player-error').querySelector('p').textContent = t('Playback is unavailable. Please retry.');
+      show($('player-error'), true);
+      return;
+    }
+    session.retries++;
+    startLivePlayback();
   }
   function openVideo(message, chat) {
+    livePlayback = null;
     state.returnFocus = document.activeElement; state.videoKey = chat.id + '-' + message.id; state.lastProgress = 0; state.lastTime = 0; show($('player'), true); show($('player-error'), false); $('player-title').textContent = message.media.name || t("Video"); $('video').src = resource(mediaPath(chat, message) + '/media'); $('video').load(); setFocus($('toggle-play')); var promise = $('video').play(); if (promise) promise.catch(function () { updatePlay(); });
   }
-  function closeVideo() { saveResume(); $('video').pause(); $('video').removeAttribute('src'); $('video').load(); show($('player'), false); state.videoKey = ''; setFocus(state.returnFocus && document.documentElement.contains(state.returnFocus) ? state.returnFocus : $('chat-list').querySelector('button') || $('live-tab')); if (state.tab === 'live') loadChats(); }
+  function closeVideo() { livePlayback = null; saveResume(); $('video').pause(); $('video').removeAttribute('src'); $('video').load(); show($('player'), false); state.videoKey = ''; setFocus(state.returnFocus && document.documentElement.contains(state.returnFocus) ? state.returnFocus : $('chat-list').querySelector('button') || $('live-tab')); if (state.tab === 'live') loadChats(); }
   function updatePlay() { var paused = $('video').paused; $('toggle-play').textContent = paused ? '▶' : 'Ⅱ'; $('toggle-play').setAttribute('aria-label', paused ? t("Play") : t("Pause")); }
-  function togglePlay() { if ($('video').paused) { var promise = $('video').play(); if (promise) promise.catch(function () { toast(t("Playback is unavailable. Please retry.")); }); } else $('video').pause(); }
+  function togglePlay() {
+    var video = $('video');
+    if (video.paused) {
+      if (livePlayback) { livePlayback.paused = false; livePlayback.retries = 0; livePlayback.lastProgress = Date.now(); }
+      var promise = video.play();
+      if (promise) promise.catch(function () { if (!livePlayback) toast(t("Playback is unavailable. Please retry.")); });
+    } else {
+      if (livePlayback) livePlayback.paused = true;
+      video.pause();
+    }
+  }
   function seek(seconds) { var video = $('video'); if (Number.isFinite(video.duration)) { video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + seconds)); saveResume(); } }
   function openMiniapp(url) {
     var parsed = safeHTTPS(url); if (!parsed) { toast(t("The app did not return a secure link.")); return; }
@@ -407,7 +444,7 @@
     state.lastActivity = Date.now(); var key = event.key, editing = event.target.matches('input:not([type="range"]),textarea,[contenteditable="true"]');
     if (key === 'Escape' || key === 'BrowserBack' || event.keyCode === 461) { event.preventDefault(); back(); return; }
     if (editing) { if (key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); event.target.blur(); setFocus(event.target.id === 'login-input' ? $('login-next') : event.target.id === 'message-input' ? $('send-button') : $('chat-list').querySelector('button')); } return; }
-    if (!$('player').hidden) { if (key === 'ArrowLeft' || key === 'ArrowRight') { event.preventDefault(); seek(key === 'ArrowLeft' ? -15 : 15); return; } if (key === ' ' || key === 'MediaPlayPause' || event.keyCode === 179) { event.preventDefault(); togglePlay(); return; } if (event.keyCode === 415) { if ($('video').paused) togglePlay(); return; } if (event.keyCode === 19) { $('video').pause(); return; } }
+    if (!$('player').hidden) { if (key === 'ArrowLeft' || key === 'ArrowRight') { event.preventDefault(); seek(key === 'ArrowLeft' ? -15 : 15); return; } if (key === ' ' || key === 'MediaPlayPause' || event.keyCode === 179) { event.preventDefault(); togglePlay(); return; } if (event.keyCode === 415) { if ($('video').paused) togglePlay(); return; } if (event.keyCode === 19) { if (livePlayback) livePlayback.paused = true; $('video').pause(); return; } }
     if (/^Arrow(Up|Down|Left|Right)$/.test(key)) { event.preventDefault(); moveFocus(key); }
     if (key === 'Tab' && focusScope() !== $('app')) { var nodes = visibleFocusable(focusScope()), first = nodes[0], last = nodes[nodes.length - 1]; if (event.shiftKey && document.activeElement === first) { event.preventDefault(); setFocus(last); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); setFocus(first); } }
   }, true);
@@ -418,12 +455,12 @@
   $('live-check').onclick = function () { if ($('live-check').dataset.playable === '1') openLive(); else checkLive(); };
   $('retry-connection').onclick = connect; $('login-next').onclick = login; $('login-back').onclick = function () { state.authStep = 'phone'; renderLogin(); }; $('search').addEventListener('input', renderChats); $('live-tab').onclick = function () { selectTab('live'); }; $('inbox-tab').onclick = function () { selectTab('chats'); }; $('archive-tab').onclick = function () { selectTab('archive'); }; $('send-button').onclick = send; $('retry-chat').onclick = function () { loadMessages(); }; $('chat-back').onclick = function () { $('app').classList.remove('chat-open'); setFocus($('chat-list').querySelector('.selected')); }; $('bot-app').onclick = function () { if (state.chat && state.chat.username) resolveMiniapp('https://t.me/' + encodeURIComponent(state.chat.username) + '?startapp'); };
   $('about-button').onclick = function () { show($('about'), true); setFocus($('about-close')); }; $('about-close').onclick = function () { show($('about'), false); setFocus($('about-button')); };
-  $('close-player').onclick = closeVideo; $('toggle-play').onclick = togglePlay; $('seek-back').onclick = function () { seek(-15); }; $('seek-forward').onclick = function () { seek(15); }; $('retry-video').onclick = function () { show($('player-error'), false); $('video').load(); var promise = $('video').play(); if (promise) promise.catch(updatePlay); }; $('video-progress').addEventListener('input', function () { if (Number.isFinite($('video').duration)) { $('video').currentTime = Number(this.value) / 1000 * $('video').duration; saveResume(); } });
+  $('close-player').onclick = closeVideo; $('toggle-play').onclick = togglePlay; $('seek-back').onclick = function () { seek(-15); }; $('seek-forward').onclick = function () { seek(15); }; $('retry-video').onclick = function () { if (livePlayback) { livePlayback.paused = false; livePlayback.retries = 0; startLivePlayback(); return; } show($('player-error'), false); $('video').load(); var promise = $('video').play(); if (promise) promise.catch(updatePlay); }; $('video-progress').addEventListener('input', function () { if (Number.isFinite($('video').duration)) { $('video').currentTime = Number(this.value) / 1000 * $('video').duration; saveResume(); } });
   $('video').addEventListener('loadedmetadata', function () { var resume = 0; try { resume = Number(localStorage.getItem('telesera-resume-' + state.videoKey)) || 0; } catch (_) {} if (resume > 0 && Number.isFinite(this.duration) && resume < this.duration - 5) this.currentTime = resume; $('video-duration').textContent = duration(this.duration); });
-  $('video').addEventListener('timeupdate', function () { if (Math.abs(this.currentTime - state.lastTime) > .05 && !this.paused && this.readyState >= 2) { state.lastProgress = Date.now(); state.lastTime = this.currentTime; } $('video-time').textContent = duration(this.currentTime); $('video-duration').textContent = duration(this.duration); $('video-progress').value = Number.isFinite(this.duration) && this.duration ? Math.round(this.currentTime / this.duration * 1000) : 0; saveResume(); });
-  ['play', 'pause', 'ended'].forEach(function (event) { $('video').addEventListener(event, updatePlay); }); $('video').addEventListener('error', function () { if (state.videoKey && this.getAttribute('src')) { $('player-error').querySelector('p').textContent = t(this.error && this.error.code === 2 ? 'The video connection was interrupted. Check your network and retry.' : this.error && this.error.code === 3 ? 'The TV could not decode this video. Try another version of the file.' : this.error && this.error.code === 4 ? 'This video format is not supported by the TV. Try another version of the file.' : 'Playback is unavailable. Please retry.'); show($('player-error'), true); } });
+  $('video').addEventListener('timeupdate', function () { if (Math.abs(this.currentTime - state.lastTime) > .05 && !this.paused && this.readyState >= 2) { state.lastProgress = Date.now(); state.lastTime = this.currentTime; if (livePlayback && !livePlayback.paused) { livePlayback.lastProgress = state.lastProgress; livePlayback.retries = 0; } } $('video-time').textContent = duration(this.currentTime); $('video-duration').textContent = duration(this.duration); $('video-progress').value = Number.isFinite(this.duration) && this.duration ? Math.round(this.currentTime / this.duration * 1000) : 0; saveResume(); });
+  ['play', 'pause', 'ended'].forEach(function (event) { $('video').addEventListener(event, updatePlay); }); $('video').addEventListener('error', function () { if (livePlayback && !livePlayback.paused && this.getAttribute('src')) { livePlayback.lastProgress = Math.min(livePlayback.lastProgress, Date.now() - 13000); return; } if (state.videoKey && this.getAttribute('src')) { $('player-error').querySelector('p').textContent = t(this.error && this.error.code === 2 ? 'The video connection was interrupted. Check your network and retry.' : this.error && this.error.code === 3 ? 'The TV could not decode this video. Try another version of the file.' : this.error && this.error.code === 4 ? 'This video format is not supported by the TV. Try another version of the file.' : 'Playback is unavailable. Please retry.'); show($('player-error'), true); } });
   $('miniapp-close').onclick = closeMiniapp; $('miniapp-back').onclick = function () { miniEvent('back_button_pressed'); }; $('miniapp-main').onclick = function () { miniEvent('main_button_pressed'); }; $('miniapp-frame').addEventListener('load', function () { show($('miniapp-loading'), false); miniEvent('theme_changed', { theme_params: miniTheme }); miniEvent('viewport_changed', { height: this.clientHeight, is_state_stable: true, is_expanded: true }); });
   window.addEventListener('beforeunload', saveResume); document.addEventListener('visibilitychange', function () { if (!document.hidden) { state.lastActivity = Date.now(); if (!$('app').hidden) { loadChats(); loadMessages(); } else if (!$('connection').hidden) connect(); } });
   window.addEventListener('online', function () { if (!$('connection').hidden) connect(); else if (!$('app').hidden) { loadChats(); loadMessages(); } });
-  setInterval(function () { if (!$('app').hidden && !document.hidden && $('player').hidden && $('miniapp').hidden) loadMessages(); }, 5000); setInterval(function () { if (!$('app').hidden && !document.hidden) loadChats(); }, 30000); setInterval(updateClock, 1000); setInterval(function () { if ($('screensaver').hidden) return; var saver = $('saver-clock'); saver.style.left = (20 + Math.random() * Math.max(0, innerWidth - saver.offsetWidth - 40)) + 'px'; saver.style.top = (20 + Math.random() * Math.max(0, innerHeight - saver.offsetHeight - 40)) + 'px'; }, 30000); updateClock(); connect();
+  setInterval(function () { if (!$('app').hidden && !document.hidden && $('player').hidden && $('miniapp').hidden) loadMessages(); }, 5000); setInterval(function () { if (!$('app').hidden && !document.hidden) loadChats(); }, 30000); setInterval(updateClock, 1000); setInterval(checkLivePlayback, 1000); setInterval(function () { if ($('screensaver').hidden) return; var saver = $('saver-clock'); saver.style.left = (20 + Math.random() * Math.max(0, innerWidth - saver.offsetWidth - 40)) + 'px'; saver.style.top = (20 + Math.random() * Math.max(0, innerHeight - saver.offsetHeight - 40)) + 'px'; }, 30000); updateClock(); connect();
 }());
