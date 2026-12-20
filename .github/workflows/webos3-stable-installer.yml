@@ -41,11 +41,31 @@ jobs:
           printf '%s\n' 'window.TeleseraTarget="http://127.0.0.1:3190/";' > dist/base/webos/bootstrap.js
           rm -f dist/base/webos/bootstrap.example.js
           node --check dist/base/webos/launch.js
-          npx --yes --package=@webos-tools/cli@3.0.2 ares-package dist/base/webos -o dist/installer
-          test -f dist/installer/it.ennio.telesera_1.1.3_all.ipk
-          sh -n tools/stable-webos3/prepare-tv.sh
-          sh -n tools/stable-webos3/finish-tv.sh
-          cp tools/stable-webos3/prepare-tv.sh tools/stable-webos3/finish-tv.sh tools/stable-webos3/README.md dist/installer/
+          sh tools/stable-webos3/test-detect-resolution.sh
+          for pair in 720p:1280x720 1080p:1920x1080; do
+            tag=${pair%:*}
+            resolution=${pair#*:}
+            python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["resolution"]=sys.argv[2]; open(p,"w").write(json.dumps(d,indent=2)+"\n")' dist/base/webos/appinfo.json "$resolution"
+            mkdir -p "dist/wrapper-$tag"
+            npx --yes --package=@webos-tools/cli@3.0.2 ares-package dist/base/webos -o "dist/wrapper-$tag"
+            ipk="dist/wrapper-$tag/it.ennio.telesera_1.1.3_all.ipk"
+            test -s "$ipk"
+            python3 - "$ipk" "$resolution" <<'PY'
+          import json, sys, tarfile, subprocess, io
+          archive = subprocess.check_output(["ar", "p", sys.argv[1], "data.tar.gz"])
+          with tarfile.open(fileobj=io.BytesIO(archive),mode="r:gz") as t:
+              entries=[m for m in t.getmembers() if m.isfile() and m.name.endswith("/it.ennio.telesera/appinfo.json")]
+              assert len(entries)==1, [m.name for m in entries]
+              app=json.load(t.extractfile(entries[0]))
+              assert app["id"]=="it.ennio.telesera" and app["resolution"]==sys.argv[2],app
+          PY
+            cp "$ipk" "dist/installer/it.ennio.telesera_1.1.3_$tag.ipk"
+          done
+          for script in prepare-tv install-tv finish-tv detect-resolution; do
+            sh -n "tools/stable-webos3/$script.sh"
+            cp "tools/stable-webos3/$script.sh" dist/installer/
+          done
+          cp tools/stable-webos3/README.md dist/installer/
       - uses: actions/upload-artifact@v4
         with:
           name: telesera-webos3-stable-installer

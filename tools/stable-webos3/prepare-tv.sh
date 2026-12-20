@@ -19,7 +19,10 @@ test ! -e "$ROOT/ui"
 test ! -e "$ROOT/candidato-bd80094"
 test -f "$ROOT/api-credentials.json"
 test -f "$ROOT/telesera-webos3-stable.tar.gz"
-test -f "$ROOT/${A}_1.1.3_all.ipk"
+test -s "$ROOT/${A}_1.1.3_720p.ipk"
+test -s "$ROOT/${A}_1.1.3_1080p.ipk"
+test -f "$ROOT/detect-resolution.sh"
+test -f "$ROOT/install-tv.sh"
 if netstat -ltn | grep -q ':3190 '; then
     echo "ERROR: Port 3190 in use"; exit 1
 fi
@@ -42,4 +45,4 @@ mv "$STAGE/telesera-engine" "$ROOT/candidato-bd80094/"
 mv "$STAGE/ui" "$ROOT/ui"
 # Static UI files are read by the root-owned local engine.
 echo "=== STABLE ENGINE AND NEW PRIVATE CONFIG PREPARED ==="
-echo "Install the IPK with luna-send, then run finish-tv.sh."
+echo "Run sh install-tv.sh, wait for the installed state, then run sh finish-tv.sh."
