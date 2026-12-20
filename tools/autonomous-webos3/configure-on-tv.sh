@@ -17,11 +17,11 @@ test -x "$NODE"
 test -f "$APP"
 test -f "$C"
 test -r "$ROOT/private/config.json"
-"$NODE" -e 'var a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(a.id!=="it.ennio.telesera.autonomous"||a.version!=="0.2.0")process.exit(1)' "$APP"
+"$NODE" -e 'var a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(a.id!=="it.ennio.telesera.autonomous"||a.version!=="0.2.1")process.exit(1)' "$APP"
 
 # Root can obtain the real sandbox uid/gid without revealing a token.
 R=$(luna-send -n 1 -w 7000 "luna://$S/ping" '{}')
-IDS=$("$NODE" -e 'var r=JSON.parse(process.argv[1]);function valid(x){return typeof x==="number"&&x>=1000&&x<=65534&&Math.floor(x)===x}if(!r.returnValue||r.version!=="0.2.0"||!valid(r.uid)||!valid(r.gid)||r.running)process.exit(1);process.stdout.write(r.uid+" "+r.gid)' "$R")
+IDS=$("$NODE" -e 'var r=JSON.parse(process.argv[1]);function valid(x){return typeof x==="number"&&x>=1000&&x<=65534&&Math.floor(x)===x}if(!r.returnValue||r.version!=="0.2.1"||r.activityMode!=="local"||!valid(r.uid)||!valid(r.gid)||r.running)process.exit(1);process.stdout.write(r.uid+" "+r.gid)' "$R")
 set -- $IDS
 test "$#" = 2
 U=$1

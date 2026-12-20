@@ -19,6 +19,8 @@ jobs:
           node --check tools/autonomous-webos3/service/identity.js
           node --check tools/autonomous-webos3/app/launch.js
           node tools/autonomous-webos3/test-identity.js
+          node --check tools/autonomous-webos3/service/local-activity.js
+          node tools/autonomous-webos3/test-local-activity.js
           sh -n tools/autonomous-webos3/configure-on-tv.sh
       - name: Install cross
         run: cargo install cross --locked --version 0.2.5

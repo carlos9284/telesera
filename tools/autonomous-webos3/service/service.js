@@ -5,8 +5,12 @@ var fs = require('fs'), path = require('path'), crypto = require('crypto'), net 
 var spawn = require('child_process').spawn;
 var allowed = require('./identity');
 var service = new Service('it.ennio.telesera.autonomous.service');
+// Older LG webos-service 0.0.1 supports an in-process activity that stops its idle timer.
+// Select it only on this service's ActivityManager instance, not via global argv or LS2 rules.
+var localActivity = require('./local-activity');
+var activityMode = localActivity.enable(service.activityManager) ? 'local' : 'unsupported';
 var root = '/media/internal/.telesera-autonomous-private';
-var port = 3191, run = null, version = '0.2.0';
+var port = 3191, run = null, version = '0.2.1';
 var engine = path.join(__dirname,'telesera-engine'), ui = path.join(__dirname,'ui');
 
 function privateEntry(p, directory) {
@@ -102,10 +106,11 @@ function launch(r, credentials) {
 }
 service.register('ping',function (message) {
   message.respond({returnValue:true,version:version,uid:process.getuid(),gid:process.getgid(),
-    running:!!(run && run.ready),callerAuthorized:allowed(message)});
+    running:!!(run && run.ready),activityMode:activityMode,callerAuthorized:allowed(message)});
 });
 service.register('start',function (message) {
   if (!allowed(message)) { respondError(message,'CALLER_DENIED'); return; }
+  if (activityMode !== 'local') { respondError(message,'ACTIVITY_UNSUPPORTED'); return; }
   if (run) {
     if (run.ready) message.respond({returnValue:true,port:port,token:run.token});
     else respondError(message,'ENGINE_BUSY');
@@ -128,11 +133,9 @@ service.register('start',function (message) {
       check.close(function () {
         if (run !== r) return;
         try {
-          service.activityManager.create('telesera-engine',function (activity) {
+          localActivity.create(service.activityManager,function (activity) {
             if (run !== r) { finishActivity(activity); return; }
-            if (!activity || activity.activityId === undefined || activity.returnValue === false) {
-              fail(r,'ACTIVITY_FAILED'); return;
-            }
+            if (!activity) { fail(r,'ACTIVITY_FAILED'); return; }
             r.activity = activity;
             launch(r,credentials);
           });

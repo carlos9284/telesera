@@ -9,6 +9,7 @@
     ENGINE_BUSY:'El motor se esta iniciando o deteniendo. Reintenta en unos segundos.',
     PORT_BUSY:'El puerto local 3191 esta ocupado. Espera y reintenta.',
     ACTIVITY_FAILED:'No se pudo mantener activo el servicio de webOS.',
+    ACTIVITY_UNSUPPORTED:'La biblioteca de servicios no admite la actividad local de esta version.',
     ENGINE_START_FAILED:'El motor no pudo arrancar.',
     START_TIMEOUT:'El motor ha tardado demasiado en arrancar.'
   };

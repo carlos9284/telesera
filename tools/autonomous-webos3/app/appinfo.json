@@ -1,13 +1,13 @@
 {
   "id": "it.ennio.telesera.autonomous",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "vendor": "Telesera (Ennio Cuteri)",
   "type": "web",
   "main": "index.html",
   "title": "Telesera Autonomo",
   "icon": "icon.png",
   "bgColor": "#0b1421",
-  "resolution": "1920x1080",
+  "resolution": "1280x720",
   "disableBackHistoryAPI": true,
   "requiredPermissions": []
 }
