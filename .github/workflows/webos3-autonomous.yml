@@ -22,6 +22,9 @@ jobs:
           node --check tools/autonomous-webos3/service/local-activity.js
           node tools/autonomous-webos3/test-local-activity.js
           sh -n tools/autonomous-webos3/configure-on-tv.sh
+          sh -n tools/autonomous-webos3/install-tv.sh
+          sh -n tools/autonomous-webos3/detect-resolution.sh
+          sh tools/autonomous-webos3/test-detect-resolution.sh
       - name: Install cross
         run: cargo install cross --locked --version 0.2.5
       - name: Build ARMv7 engine
@@ -42,8 +45,31 @@ jobs:
           cp webos/icon.png tools/autonomous-webos3/app/icon.png
           cp dist/webos3/webos/i18n.js tools/autonomous-webos3/app/i18n.js
           mkdir -p dist/autonomous
-          npx --yes --package=@webos-tools/cli@3.0.2 ares-package tools/autonomous-webos3/app tools/autonomous-webos3/service -o dist/autonomous
-          cp tools/autonomous-webos3/configure-on-tv.sh tools/autonomous-webos3/README.md dist/autonomous/
+          for pair in 720p:1280x720 1080p:1920x1080; do
+            tag=${pair%:*}
+            resolution=${pair#*:}
+            python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["resolution"]=sys.argv[2]; open(p,"w").write(json.dumps(d,indent=2)+"\n")' tools/autonomous-webos3/app/appinfo.json "$resolution"
+            mkdir -p "dist/autonomous-$tag"
+            npx --yes --package=@webos-tools/cli@3.0.2 ares-package tools/autonomous-webos3/app tools/autonomous-webos3/service -o "dist/autonomous-$tag"
+            ipk="dist/autonomous-$tag/it.ennio.telesera.autonomous_0.2.1_all.ipk"
+            test -s "$ipk"
+            python3 - "$ipk" "$resolution" <<'PY'
+          import json, sys, tarfile, subprocess, io, hashlib
+          archive = subprocess.check_output(["ar", "p", sys.argv[1], "data.tar.gz"])
+          with tarfile.open(fileobj=io.BytesIO(archive),mode="r:gz") as t:
+              entries=[m for m in t.getmembers() if m.isfile() and m.name.endswith("/it.ennio.telesera.autonomous/appinfo.json")]
+              assert len(entries)==1, [m.name for m in entries]
+              app=json.load(t.extractfile(entries[0]))
+              assert app["id"]=="it.ennio.telesera.autonomous" and app["version"]=="0.2.1" and app["resolution"]==sys.argv[2],app
+              engines=[m for m in t.getmembers() if m.isfile() and m.name.endswith("/it.ennio.telesera.autonomous.service/telesera-engine")]
+              assert len(engines)==1
+              assert engines[0].mode & 0o111
+              built=open("engine/target/armv7-unknown-linux-musleabihf/release/telesera-engine","rb").read()
+              assert hashlib.sha256(t.extractfile(engines[0]).read()).digest()==hashlib.sha256(built).digest()
+          PY
+            cp "$ipk" "dist/autonomous/it.ennio.telesera.autonomous_0.2.1_$tag.ipk"
+          done
+          cp tools/autonomous-webos3/configure-on-tv.sh tools/autonomous-webos3/install-tv.sh tools/autonomous-webos3/detect-resolution.sh tools/autonomous-webos3/README.md dist/autonomous/
       - uses: actions/upload-artifact@v4
         with:
           name: telesera-webos3-autonomous
