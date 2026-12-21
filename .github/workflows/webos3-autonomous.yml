@@ -25,6 +25,8 @@ jobs:
           sh -n tools/autonomous-webos3/install-tv.sh
           sh -n tools/autonomous-webos3/detect-resolution.sh
           sh tools/autonomous-webos3/test-detect-resolution.sh
+          sh -n tools/autonomous-webos3/ensure-jail-random.sh
+          sh tools/autonomous-webos3/test-ensure-jail-random.sh
       - name: Install cross
         run: cargo install cross --locked --version 0.2.5
       - name: Build ARMv7 engine
@@ -69,7 +71,7 @@ jobs:
           PY
             cp "$ipk" "dist/autonomous/it.ennio.telesera.autonomous_0.2.1_$tag.ipk"
           done
-          cp tools/autonomous-webos3/configure-on-tv.sh tools/autonomous-webos3/install-tv.sh tools/autonomous-webos3/detect-resolution.sh tools/autonomous-webos3/README.md dist/autonomous/
+          cp tools/autonomous-webos3/configure-on-tv.sh tools/autonomous-webos3/install-tv.sh tools/autonomous-webos3/detect-resolution.sh tools/autonomous-webos3/ensure-jail-random.sh tools/autonomous-webos3/README.md dist/autonomous/
       - uses: actions/upload-artifact@v4
         with:
           name: telesera-webos3-autonomous

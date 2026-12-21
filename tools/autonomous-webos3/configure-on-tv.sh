@@ -27,6 +27,9 @@ test "$#" = 2
 U=$1
 G=$2
 
+# ping creates the actual service jail before the app-specific legacy RNG setup.
+sh "$(dirname "$0")/ensure-jail-random.sh" "$U"
+
 if [ ! -e "$DEST" ] && [ ! -L "$DEST" ]; then
     # Stage in a root-owned 0700 directory before handing it to the sandbox.
     T=$(mktemp -d /media/internal/.telesera-setup-XXXXXX)
