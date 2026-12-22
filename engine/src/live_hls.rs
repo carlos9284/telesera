@@ -188,7 +188,6 @@ async fn source(app: &Shared, id: &str) -> ApiResult<(tl::enums::InputGroupCall,
     Ok((call, dc, info.id))
 }
 
-
 #[derive(Clone)]
 struct StreamSnapshot {
     call: tl::enums::InputGroupCall,
@@ -253,7 +252,11 @@ async fn record_stream_flood_wait(id: &str, error: &ApiError) -> bool {
         .entry(id.to_owned())
         .and_modify(|previous| *previous = (*previous).max(deadline))
         .or_insert(deadline);
-    eprintln!("HLS Telegram FLOOD_WAIT chat={} pause_secs={}", id, delay.as_secs());
+    eprintln!(
+        "HLS Telegram FLOOD_WAIT chat={} pause_secs={}",
+        id,
+        delay.as_secs()
+    );
     true
 }
 
@@ -284,7 +287,10 @@ async fn stream_snapshot(app: &Shared, id: &str) -> ApiResult<StreamSnapshot> {
                 StatusCode::TOO_MANY_REQUESTS,
                 format!(
                     "Telegram stream query cooldown: {} seconds",
-                    deadline.saturating_duration_since(now).as_secs().saturating_add(1)
+                    deadline
+                        .saturating_duration_since(now)
+                        .as_secs()
+                        .saturating_add(1)
                 ),
             ));
         }
@@ -359,12 +365,7 @@ pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiR
     let started = std::time::Instant::now();
     let _build_guard = build_lock().lock().await;
     let stream = stream_snapshot(&app, &id).await?;
-    let (call, dc, call_id, selected) = (
-        stream.call,
-        stream.dc,
-        stream.call_id,
-        stream.selected,
-    );
+    let (call, dc, call_id, selected) = (stream.call, stream.dc, stream.call_id, stream.selected);
     // Advertise only complete 3-second segments that are safely behind live.
     // Keep the advertised window inside Telegram's short media retention buffer.
     let source_newest = (selected - 4000).div_euclid(SEGMENT_MS) * SEGMENT_MS;
@@ -594,15 +595,19 @@ mod tests {
     #[test]
     fn flood_wait_parser_handles_telegram_errors_and_defaults() {
         assert_eq!(
-            flood_wait_duration("rpc error 420: FLOOD_WAIT caused by phone.getGroupCallStreamChannels (value: 3)")
-                .unwrap()
-                .as_secs(),
+            flood_wait_duration(
+                "rpc error 420: FLOOD_WAIT caused by phone.getGroupCallStreamChannels (value: 3)"
+            )
+            .unwrap()
+            .as_secs(),
             5
         );
         assert_eq!(flood_wait_duration("FLOOD_WAIT_7").unwrap().as_secs(), 9);
         assert_eq!(flood_wait_duration("FLOOD_WAIT").unwrap().as_secs(), 12);
         assert_eq!(
-            flood_wait_duration("FLOOD_WAIT (value: 9999)").unwrap().as_secs(),
+            flood_wait_duration("FLOOD_WAIT (value: 9999)")
+                .unwrap()
+                .as_secs(),
             302
         );
         assert!(flood_wait_duration("GROUPCALL_JOIN_MISSING").is_none());
