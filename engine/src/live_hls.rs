@@ -6,12 +6,16 @@ use crate::*;
 use axum::extract::Path;
 use axum::http::HeaderValue;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 const MAX_SEGMENTS: usize = 24;
 const MAX_BYTES: usize = 24 * 1024 * 1024;
 const WINDOW: usize = 5;
 const PART_MS: i64 = 1000;
 const SEGMENT_MS: i64 = 3000;
+// Telegram's stream-channel RPC must not be called on every HLS refresh.
+const STREAM_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const STREAM_STALE_LIMIT: Duration = Duration::from_secs(12);
 
 // The source clock belongs to a Telegram call, not to the HLS player.
 // Keep a virtual clock across call changes and source timestamp resets.
@@ -184,29 +188,184 @@ async fn source(app: &Shared, id: &str) -> ApiResult<(tl::enums::InputGroupCall,
     Ok((call, dc, info.id))
 }
 
+#[derive(Clone)]
+struct StreamSnapshot {
+    call: tl::enums::InputGroupCall,
+    dc: i32,
+    call_id: i64,
+    selected: i64,
+    polled: Instant,
+}
+
+#[derive(Default)]
+struct StreamQueryState {
+    snapshots: HashMap<String, StreamSnapshot>,
+    blocked_until: HashMap<String, Instant>,
+}
+
+static STREAM_QUERY_STATE: OnceLock<tokio::sync::Mutex<StreamQueryState>> = OnceLock::new();
+static STREAM_QUERY_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn stream_query_state() -> &'static tokio::sync::Mutex<StreamQueryState> {
+    STREAM_QUERY_STATE.get_or_init(|| tokio::sync::Mutex::new(StreamQueryState::default()))
+}
+
+fn stream_query_lock() -> &'static tokio::sync::Mutex<()> {
+    STREAM_QUERY_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn flood_wait_duration(message: &str) -> Option<Duration> {
+    let offset = message.find("FLOOD_WAIT")?;
+    let suffix = &message[offset + "FLOOD_WAIT".len()..];
+    let seconds = suffix
+        .strip_prefix('_')
+        .and_then(|part| {
+            part.chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u64>()
+                .ok()
+        })
+        .or_else(|| {
+            suffix.split("value:").nth(1).and_then(|part| {
+                part.trim_start()
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_digit())
+                    .collect::<String>()
+                    .parse::<u64>()
+                    .ok()
+            })
+        })
+        .unwrap_or(10);
+    // Add a small margin to the Telegram-reported wait and cap malformed values.
+    Some(Duration::from_secs(seconds.clamp(1, 300) + 2))
+}
+
+async fn record_stream_flood_wait(id: &str, error: &ApiError) -> bool {
+    let Some(delay) = flood_wait_duration(&error.1) else {
+        return false;
+    };
+    let deadline = Instant::now() + delay;
+    let mut state = stream_query_state().lock().await;
+    state
+        .blocked_until
+        .entry(id.to_owned())
+        .and_modify(|previous| *previous = (*previous).max(deadline))
+        .or_insert(deadline);
+    eprintln!(
+        "HLS Telegram FLOOD_WAIT chat={} pause_secs={}",
+        id,
+        delay.as_secs()
+    );
+    true
+}
+
+async fn stream_query_paused(id: &str) -> bool {
+    let state = stream_query_state().lock().await;
+    state
+        .blocked_until
+        .get(id)
+        .is_some_and(|deadline| *deadline > Instant::now())
+}
+
+// A shared, serialized poll serves both HLS and the one-shot MP4 diagnostic.
+// Keep a short-lived source snapshot instead of reissuing three Telegram RPCs
+// for every native-player playlist refresh.
+async fn stream_snapshot(app: &Shared, id: &str) -> ApiResult<StreamSnapshot> {
+    let _poll_guard = stream_query_lock().lock().await;
+    let now = Instant::now();
+    {
+        let state = stream_query_state().lock().await;
+        let cached = state.snapshots.get(id);
+        if let Some(deadline) = state.blocked_until.get(id).filter(|time| **time > now) {
+            if let Some(snapshot) =
+                cached.filter(|snapshot| now.duration_since(snapshot.polled) < STREAM_STALE_LIMIT)
+            {
+                return Ok(snapshot.clone());
+            }
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!(
+                    "Telegram stream query cooldown: {} seconds",
+                    deadline
+                        .saturating_duration_since(now)
+                        .as_secs()
+                        .saturating_add(1)
+                ),
+            ));
+        }
+        if let Some(snapshot) =
+            cached.filter(|snapshot| now.duration_since(snapshot.polled) < STREAM_POLL_INTERVAL)
+        {
+            return Ok(snapshot.clone());
+        }
+    }
+
+    let response: ApiResult<StreamSnapshot> = async {
+        let (call, dc, call_id) = source(app, id).await?;
+        ensure_join(app, id, call.clone(), call_id).await?;
+        let stream = app
+            .pool
+            .invoke_in_dc(
+                dc,
+                &tl::functions::phone::GetGroupCallStreamChannels { call: call.clone() },
+            )
+            .await?;
+        let tl::enums::phone::GroupCallStreamChannels::Channels(stream) = stream;
+        let selected = stream
+            .channels
+            .iter()
+            .find_map(|channel| {
+                let tl::enums::GroupCallStreamChannel::Channel(ch) = channel;
+                (ch.channel == 1).then_some(ch.last_timestamp_ms)
+            })
+            .ok_or_else(|| bad("unified channel not found"))?;
+        Ok(StreamSnapshot {
+            call,
+            dc,
+            call_id,
+            selected,
+            polled: Instant::now(),
+        })
+    }
+    .await;
+
+    match response {
+        Ok(snapshot) => {
+            let mut state = stream_query_state().lock().await;
+            state.blocked_until.remove(id);
+            state.snapshots.insert(id.to_owned(), snapshot.clone());
+            Ok(snapshot)
+        }
+        Err(error) => {
+            if record_stream_flood_wait(id, &error).await {
+                let state = stream_query_state().lock().await;
+                if let Some(snapshot) = state.snapshots.get(id).filter(|snapshot| {
+                    Instant::now().duration_since(snapshot.polled) < STREAM_STALE_LIMIT
+                }) {
+                    return Ok(snapshot.clone());
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+pub(crate) async fn sample_source(
+    app: &Shared,
+    id: &str,
+) -> ApiResult<(tl::enums::InputGroupCall, i32, i64)> {
+    let snapshot = stream_snapshot(app, id).await?;
+    Ok((snapshot.call, snapshot.dc, snapshot.selected))
+}
+
 pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
     // A single producer builds in chronological order. Segment HTTP requests
     // are cache-only and never wait for Telegram RPCs or the producer lock.
     let started = std::time::Instant::now();
     let _build_guard = build_lock().lock().await;
-    let (call, dc, call_id) = source(&app, &id).await?;
-    ensure_join(&app, &id, call.clone(), call_id).await?;
-    let stream = app
-        .pool
-        .invoke_in_dc(
-            dc,
-            &tl::functions::phone::GetGroupCallStreamChannels { call: call.clone() },
-        )
-        .await?;
-    let tl::enums::phone::GroupCallStreamChannels::Channels(stream) = stream;
-    let selected = stream
-        .channels
-        .iter()
-        .find_map(|channel| {
-            let tl::enums::GroupCallStreamChannel::Channel(ch) = channel;
-            (ch.channel == 1).then_some(ch.last_timestamp_ms)
-        })
-        .ok_or_else(|| bad("unified channel not found"))?;
+    let stream = stream_snapshot(&app, &id).await?;
+    let (call, dc, call_id, selected) = (stream.call, stream.dc, stream.call_id, stream.selected);
     // Advertise only complete 3-second segments that are safely behind live.
     // Keep the advertised window inside Telegram's short media retention buffer.
     let source_newest = (selected - 4000).div_euclid(SEGMENT_MS) * SEGMENT_MS;
@@ -228,22 +387,27 @@ pub async fn playlist(State(app): State<Shared>, Path(id): Path<String>) -> ApiR
         Some(next) if next < oldest && next >= selected + clock.offset - 24_000 => next,
         _ => oldest.max(clock.first),
     };
-    for ts in (first..=newest).step_by(SEGMENT_MS as usize) {
-        if cache().lock().await.contains(&id, ts) || next.is_some_and(|next| ts < next) {
-            continue;
-        }
-        // Reuse the call and data center found once for this playlist.
-        if let Err(error) =
-            build_segment(&app, &id, call.clone(), dc, call_id, ts - clock.offset, ts).await
-        {
-            if error.1.contains("VIDEO_CHANNEL_INVALID") {
-                joined().lock().await.remove(&id);
+    // During a Telegram cooldown, serve only previously buffered fragments.
+    // In particular, do not immediately retry a failed three-part download.
+    if !stream_query_paused(&id).await {
+        for ts in (first..=newest).step_by(SEGMENT_MS as usize) {
+            if cache().lock().await.contains(&id, ts) || next.is_some_and(|next| ts < next) {
+                continue;
             }
-            eprintln!(
-                "HLS build failed chat={} time_ms={} error={}",
-                id, ts, error.1
-            );
-            break;
+            // Reuse the call and data center found once for this playlist.
+            if let Err(error) =
+                build_segment(&app, &id, call.clone(), dc, call_id, ts - clock.offset, ts).await
+            {
+                if error.1.contains("VIDEO_CHANNEL_INVALID") {
+                    joined().lock().await.remove(&id);
+                }
+                record_stream_flood_wait(&id, &error).await;
+                eprintln!(
+                    "HLS build failed chat={} time_ms={} error={}",
+                    id, ts, error.1
+                );
+                break;
+            }
         }
     }
     // Never advertise an unavailable segment. If a refresh failed, retain
@@ -427,6 +591,27 @@ async fn build_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flood_wait_parser_handles_telegram_errors_and_defaults() {
+        assert_eq!(
+            flood_wait_duration(
+                "rpc error 420: FLOOD_WAIT caused by phone.getGroupCallStreamChannels (value: 3)"
+            )
+            .unwrap()
+            .as_secs(),
+            5
+        );
+        assert_eq!(flood_wait_duration("FLOOD_WAIT_7").unwrap().as_secs(), 9);
+        assert_eq!(flood_wait_duration("FLOOD_WAIT").unwrap().as_secs(), 12);
+        assert_eq!(
+            flood_wait_duration("FLOOD_WAIT (value: 9999)")
+                .unwrap()
+                .as_secs(),
+            302
+        );
+        assert!(flood_wait_duration("GROUPCALL_JOIN_MISSING").is_none());
+    }
 
     #[test]
     fn restart_preserves_sequence_and_drops_old_playlist() {

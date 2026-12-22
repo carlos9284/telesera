@@ -1,7 +1,7 @@
 name: Build autonomous Telesera webOS 3 ARMv7
 on:
   push:
-    branches: [feature/autonomous-webos3]
+    branches: [feature/autonomous-webos3, fix/webos3-hls-flood-wait-20261222]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,6 +27,8 @@ jobs:
           sh tools/autonomous-webos3/test-detect-resolution.sh
           sh -n tools/autonomous-webos3/ensure-jail-random.sh
           sh tools/autonomous-webos3/test-ensure-jail-random.sh
+      - name: Test native Rust engine
+        run: cargo test --manifest-path engine/Cargo.toml --locked
       - name: Install cross
         run: cargo install cross --locked --version 0.2.5
       - name: Build ARMv7 engine
